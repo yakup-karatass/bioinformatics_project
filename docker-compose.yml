@@ -1,0 +1,52 @@
+services:
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "1gb", "--maxmemory-policy", "noeviction"]
+    volumes: [redis_data:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      retries: 10
+
+  api:
+    build: ./api
+    ports: ["8000:8000"]
+    environment:
+      REDIS_URL: redis://redis:6379/2
+      CELERY_BROKER_URL: redis://redis:6379/0
+      CELERY_RESULT_BACKEND: redis://redis:6379/1
+    depends_on:
+      redis: {condition: service_healthy}
+
+  worker:
+    build:
+      context: .
+      dockerfile: worker/Dockerfile
+    environment:
+      CELERY_BROKER_URL: redis://redis:6379/0
+      CELERY_RESULT_BACKEND: redis://redis:6379/1
+      CRISPR_INDEX_DIR: /data/index
+    volumes:
+      - genome_index:/data/index:ro
+    depends_on:
+      redis: {condition: service_healthy}
+    deploy:
+      resources:
+        limits: {memory: "${WORKER_MEM_LIMIT:-4g}"}   # chr22 prototype; raise for bigger genomes
+    # scale out across hosts: docker compose up --scale worker=N (each holds its own index copy)
+
+  # One-off: docker compose --profile tools run --rm index-builder
+  index-builder:
+    profiles: ["tools"]
+    build:
+      context: .
+      dockerfile: worker/Dockerfile
+    user: root
+    entrypoint: ["build_index", "/data/fasta/${FASTA_NAME:-chr22.fa}", "/data/index"]
+    volumes:
+      - ./data/fasta:/data/fasta:ro
+      - genome_index:/data/index
+
+volumes:
+  redis_data:
+  genome_index:
