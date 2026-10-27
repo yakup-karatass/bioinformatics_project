@@ -1,0 +1,153 @@
+# Handover for Büşra
+
+## Current state
+
+Yakup's backend/scoring portion is complete in this branch:
+
+- The C++ SeqAn3 engine searches both strands for 20-nt SpCas9 targets with an
+  NGG PAM and 0--4 substitutions.
+- FastAPI submits content-addressed Celery jobs and exposes status/SSE routes.
+- Worker results now include per-hit MIT scores (`mit_score`) plus aggregate
+  `scoring.mit_guide_specificity`.
+- `tests/test_scoring.py` gives dependency-free regression coverage for the
+  scoring formulas and validation.
+- `scripts/setup_cachyos.sh` bootstraps CachyOS dependencies, the project-local
+  Python 3.11 environment, SeqAn3, and the native build.
+
+## What to run first
+
+```bash
+bash scripts/setup_cachyos.sh
+```
+
+Validated locally on CachyOS:
+
+- SeqAn3 v3.3.0 native build succeeds with GCC 16.
+- The toy genome test passes: both orientations, PAM filtering, 0--4 mismatch
+  ground truth, bad input handling, and repeated-search memory check.
+- The Celery task was invoked against the compiled engine and emitted MIT result
+  fields correctly.
+- FastAPI imports, validates a guide, and returns `200` from `/healthz`.
+- Docker images built successfully. The toy index was written to the Docker
+  volume; Redis became healthy; API and worker started; and Celery reported
+  itself ready after loading the index.
+- A real Docker request with `max_mismatch=3` returned the expected four toy
+  hits. A second request with `max_mismatch=4` returned five hits and correctly
+  labelled the data source as `assembly: "toy"`.
+- Runtime requirement pins pass `pip check`; FastAPI is pinned at 0.162.0 to
+  avoid the old vulnerable Starlette 0.38.x dependency line.
+
+## Büşra's environment and first run
+
+### Windows computer: use WSL2 and Docker Desktop
+
+Use WSL2 (Ubuntu) with Docker Desktop's WSL Integration enabled. Keep the
+repository under the WSL Linux filesystem, for example
+`~/bioinformatics_project`, rather than `/mnt/c/...`. The C++/SeqAn3 engine is
+Linux-toolchain code; do not attempt a native MSVC/Visual Studio build.
+
+The full Windows guide, including Docker Desktop settings, PowerShell syntax,
+and optional WSL native-build commands, is in [README.md](README.md).
+
+### Minimum Docker acceptance run
+
+Run from the repository root after `docker version` shows both Client and
+Server:
+
+```bash
+python3 scripts/prepare_fasta.py toy
+docker compose build
+FASTA_NAME=toy.fa docker compose --profile tools run --rm index-builder
+CRISPR_ASSEMBLY=toy docker compose up -d --force-recreate redis api worker
+curl -s http://localhost:8000/healthz
+```
+
+Then submit a four-mismatch toy search. It must finish as `DONE` with
+`assembly: "toy"`, `n_hits: 5`, and mismatch counts `2, 0, 1, 1, 1` for
+0--4 mismatches. The complete commands and expected JSON are in the README.
+
+## Operational details that are easy to miss
+
+- The genome index is stored in Docker's `genome_index` volume, not in Git.
+  Always run `index-builder` after changing FASTA files, SeqAn3, or index-format
+  code. Rebuild the worker image after changing `worker/`, `engine/`, or its
+  Dockerfile.
+- Set `CRISPR_ASSEMBLY=toy` for the toy index. For chr22 or full reference
+  index runs, set it to `GRCh38` or use the default. The value is metadata only;
+  it does not select an index.
+- Job IDs are content-addressed from `query + max_mismatch`. Repeating the same
+  request within Redis's 24-hour TTL returns the same cached job/result. When
+  testing a code change, use a different query/mismatch limit or clear the
+  relevant Redis data deliberately.
+- `docker compose down` stops services but preserves the Redis and genome-index
+  volumes. `docker compose down -v` deletes both the index and cached results;
+  rebuild the index afterward.
+- After changing root `requirements.txt`, rebuild and recreate the affected
+  container. Rebuild both API and worker if unsure.
+- The API is exposed at `http://localhost:8000`; health check is `/healthz`.
+  Worker diagnostics: `docker compose logs --tail=100 worker`.
+
+## Result contract
+
+Completed job results contain:
+
+```json
+{
+  "scoring": {
+    "model": "MIT (Hsu et al. 2013)",
+    "mit_guide_specificity": 0.0
+  },
+  "hits": [{"target": "...", "mismatches": 2, "mit_score": 12.3456}]
+}
+```
+
+`target` is always in guide 5'->3' orientation, including reverse-strand hits;
+this is essential for the position-specific MIT calculation. Exact matches are
+not counted as off-target risk when calculating guide specificity.
+
+`assembly` is selected with `CRISPR_ASSEMBLY` (default `GRCh38`). Set it to
+`toy` for the synthetic validation index so result metadata remains truthful.
+
+For a toy-volume Docker run, rebuild and start the worker as follows:
+
+```bash
+docker compose build api worker
+CRISPR_ASSEMBLY=toy docker compose up -d --force-recreate api worker
+```
+
+Rebuild both API and worker after dependency changes in root `requirements.txt`.
+
+## Recommended next work
+
+1. Add the CFD model. It needs a reviewed, versioned mismatch/PAM lookup table;
+   do not substitute invented penalties. Return its per-hit score alongside
+   `mit_score`, and record the table source/version in the response.
+2. Add API tests using a disposable Redis/Celery test setup, including duplicate
+   submission, failed-job retry, status mapping, and SSE completion.
+3. Run the native toy test before changing index/search code; it verifies both
+   PAM orientations and mismatch limits against planted ground truth.
+4. For persistent auditability (next planned sprint), move final job records
+   from Redis TTL-only storage to PostgreSQL or MinIO.
+
+## Safe change checklist
+
+1. Read `README.md`, `CURRENT_PROJECT_REPORT.md`, and this handover before
+   changing architecture or dependencies.
+2. Keep direct runtime dependencies exact-pinned. Run `pip check` and a
+   vulnerability audit after upgrades; rebuild affected Docker images.
+   `requirements.txt` pins the pybind11 version used by the native engine; do
+   not install an arbitrary newer pybind11 only in the Docker builder.
+3. Run the native toy test after changing search/index/scoring code.
+4. Run the Docker acceptance test before declaring a feature complete.
+5. Never commit `data/`, `build/`, `.deps/`, virtual environments, generated
+   `.so` files, Docker volumes, or `.env` secrets. The ignore files cover these
+   paths already.
+
+## Important constraints
+
+- Full GRCh38 indexing requires more than 100 GB peak RAM; use chr22 or the toy
+  genome on a 16 GB computer.
+- The worker uses Celery's threads pool deliberately so all threads share one
+  loaded index. Do not change it to a prefork pool without budgeting one index
+  copy per process.
+- Treat MIT scores as research-ranking outputs, not clinical predictions.

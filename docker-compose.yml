@@ -9,7 +9,9 @@ services:
       retries: 10
 
   api:
-    build: ./api
+    build:
+      context: .
+      dockerfile: api/Dockerfile
     ports: ["8000:8000"]
     environment:
       REDIS_URL: redis://redis:6379/2
@@ -26,6 +28,8 @@ services:
       CELERY_BROKER_URL: redis://redis:6379/0
       CELERY_RESULT_BACKEND: redis://redis:6379/1
       CRISPR_INDEX_DIR: /data/index
+      # Set CRISPR_ASSEMBLY=toy when validating against data/fasta/toy.fa.
+      CRISPR_ASSEMBLY: "${CRISPR_ASSEMBLY:-GRCh38}"
     volumes:
       - genome_index:/data/index:ro
     depends_on:

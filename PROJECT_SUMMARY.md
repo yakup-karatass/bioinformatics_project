@@ -38,6 +38,7 @@ The system is decoupled into three distinct architectural layers to avoid blocki
 ```
 bioinformatics_project/
 ├── docker-compose.yml              # Multi-container orchestration (API, Worker, Redis, Index-Builder)
+├── requirements.txt                # Pinned Python dependencies for API, worker, build, and tests
 ├── .gitignore                      # Excludes large binaries, indexes, and fasta files
 ├── engine/                         # HPC C++ Core Engine & pybind11 Module
 │   ├── CMakeLists.txt              # C++20 build definition (finds SeqAn3 & pybind11)
@@ -50,7 +51,6 @@ bioinformatics_project/
 │       └── build_index.cpp         # Standalone CLI binary for building index on server/VM
 ├── api/                            # FastAPI Asynchronous Web Service
 │   ├── Dockerfile                  # Slim Python 3.11 container
-│   ├── requirements.txt            # fastapi, uvicorn, celery, redis, pydantic
 │   └── app/
 │       ├── main.py                 # Lifespan context manager, Redis pool, Celery init
 │       ├── config.py               # Settings (Redis URLs, task queues, TTL)
@@ -59,7 +59,6 @@ bioinformatics_project/
 │           └── grna.py             # 202 Accepted, SHA256 deduplication, SSE streaming
 ├── worker/                         # Celery Execution Layer
 │   ├── Dockerfile                  # Multi-stage Docker build (builds C++ engine -> worker)
-│   ├── requirements.txt            # celery[redis], redis
 │   ├── celery_app.py               # Worker setup, @worker_ready index preloading
 │   └── tasks.py                    # `crispr.search_offtargets` task definition
 └── scripts/                        # Development & Verification Scripts
@@ -186,6 +185,6 @@ curl -s http://localhost:8000/api/v1/grna/jobs/<job_id>
 ---
 
 ## 5. Next Steps for Upcoming Sprints
-1. **Scoring Algorithms:** Implement CFD (Cutting Frequency Determination) and MIT off-target specificity score calculations on the retrieved hits.
+1. **Scoring Algorithms:** MIT single-site and aggregate guide-specificity scoring are implemented in `worker/scoring.py` and attached to worker results. Add CFD (Cutting Frequency Determination) next, using a reviewed, versioned mismatch/PAM lookup table.
 2. **Batch Ingestion:** Test and benchmark large guide batches (`POST /api/v1/grna/search/batch`).
 3. **Persistent Result Storage:** Transition completed jobs from Redis TTL expiration to PostgreSQL / MinIO for audit trails and result persistence.

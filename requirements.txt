@@ -1,0 +1,10 @@
+# Single dependency manifest for local setup, Docker builds, native extension
+# compilation, API/worker runtime, tests, and dependency auditing.
+fastapi==0.162.0
+uvicorn[standard]==0.30.6
+celery[redis]==5.4.0
+redis==5.0.8
+pydantic==2.9.2
+pybind11==3.1.0
+httpx2==2.16.0
+pip-audit==2.10.1

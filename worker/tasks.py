@@ -1,3 +1,4 @@
+import os
 import time
 
 import crispr_engine  # pybind11 module compiled from engine/
@@ -5,6 +6,7 @@ from celery.exceptions import SoftTimeLimitExceeded
 from celery.utils.log import get_task_logger
 
 from celery_app import app
+from scoring import guide_specificity, mit_score
 
 log = get_task_logger(__name__)
 
@@ -32,14 +34,22 @@ def search_offtargets_task(self, query: str, max_mismatch: int = 3) -> dict:
     by_mm = {i: 0 for i in range(max_mismatch + 1)}
     for h in hits:
         by_mm[h["mismatches"]] += 1
+        h["mit_score"] = mit_score(query, h["target"])
 
     return {
         "query": query,
         "max_mismatch": max_mismatch,
-        "assembly": "GRCh38",
+        # The same engine can search a toy FASTA, chr22, or a full GRCh38 index.
+        # Deployment selects the truthful label without coupling it to a filename.
+        "assembly": os.getenv("CRISPR_ASSEMBLY", "GRCh38"),
         "coordinate_system": "0-based, half-open",
         "n_hits": len(hits),
         "hits_by_mismatch": by_mm,
+        "scoring": {
+            "model": "MIT (Hsu et al. 2013)",
+            "mit_guide_specificity": guide_specificity(hits),
+            "note": "Single-site MIT scores are on a 0-100 relative activity scale; higher is higher predicted off-target activity.",
+        },
         "elapsed_s": round(time.perf_counter() - t0, 3),
-        "hits": hits,  # {chrom,start,end,strand,mismatches,target,pam}
+        "hits": hits,  # {chrom,start,end,strand,mismatches,target,pam,mit_score}
     }
