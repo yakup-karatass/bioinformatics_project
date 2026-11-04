@@ -6,9 +6,19 @@ from celery.exceptions import SoftTimeLimitExceeded
 from celery.utils.log import get_task_logger
 
 from celery_app import app
-from scoring import guide_specificity, mit_score
+from scoring import (
+    CFD_TABLE_VERSION,
+    alignment_string,
+    cfd_score,
+    guide_specificity,
+    mit_score,
+)
 
 log = get_task_logger(__name__)
+
+# Bump whenever the scoring output changes shape or values, so cached results
+# from an older build are distinguishable from current ones.
+SCORING_VERSION = 2
 
 
 @app.task(
@@ -35,6 +45,8 @@ def search_offtargets_task(self, query: str, max_mismatch: int = 3) -> dict:
     for h in hits:
         by_mm[h["mismatches"]] += 1
         h["mit_score"] = mit_score(query, h["target"])
+        h["cfd_score"] = cfd_score(query, h["target"], h["pam"])
+        h["alignment"] = alignment_string(query, h["target"])
 
     return {
         "query": query,
@@ -46,10 +58,17 @@ def search_offtargets_task(self, query: str, max_mismatch: int = 3) -> dict:
         "n_hits": len(hits),
         "hits_by_mismatch": by_mm,
         "scoring": {
-            "model": "MIT (Hsu et al. 2013)",
+            "models": ["MIT (Hsu et al. 2013)", "CFD (Doench et al. 2016)"],
+            "scoring_version": SCORING_VERSION,
+            "cfd_table_version": CFD_TABLE_VERSION,
             "mit_guide_specificity": guide_specificity(hits),
-            "note": "Single-site MIT scores are on a 0-100 relative activity scale; higher is higher predicted off-target activity.",
+            "note": (
+                "MIT scores are on a 0-100 relative activity scale and CFD on 0-1; "
+                "for both, higher means higher predicted off-target activity. "
+                "This search accepts only NGG PAMs, so the CFD PAM term is always 1.0."
+            ),
         },
         "elapsed_s": round(time.perf_counter() - t0, 3),
-        "hits": hits,  # {chrom,start,end,strand,mismatches,target,pam,mit_score}
+        # {chrom,start,end,strand,mismatches,target,pam,mit_score,cfd_score,alignment}
+        "hits": hits,
     }
