@@ -1,0 +1,85 @@
+{
+  "track": "ENCFF978UJN.bigWig",
+  "flank": 250,
+  "splits": {
+    "train": {
+      "rows": 26725,
+      "covered": 0.9774,
+      "mean_raw_signal": 0.8575
+    },
+    "val": {
+      "rows": 7350,
+      "covered": 0.965,
+      "mean_raw_signal": 0.9305
+    },
+    "test": {
+      "rows": 12971,
+      "covered": 0.9682,
+      "mean_raw_signal": 0.9011
+    }
+  },
+  "separation": {
+    "CHANGEseq (tup ici)": {
+      "positive_mean": 0.496,
+      "negative_mean": 0.5214,
+      "ratio": 0.938,
+      "mannwhitney_p": 1.0
+    },
+    "GUIDEseq (hucre ici)": {
+      "positive_mean": 0.5978,
+      "negative_mean": 0.5255,
+      "ratio": 1.183,
+      "mannwhitney_p": 9.759053682500962e-06
+    }
+  },
+  "accessibility_alone_auprc": 0.0808,
+  "combined": {
+    "CFD": {
+      "alone": 0.4331,
+      "with_accessibility": 0.4228,
+      "delta": -0.0103,
+      "auroc_alone": 0.8709,
+      "auroc_with": 0.873
+    },
+    "MIT": {
+      "alone": 0.3735,
+      "with_accessibility": 0.3688,
+      "delta": -0.0047,
+      "auroc_alone": 0.8081,
+      "auroc_with": 0.8069
+    },
+    "model": {
+      "alone": 0.431,
+      "with_accessibility": 0.4039,
+      "delta": -0.0271,
+      "auroc_alone": 0.9013,
+      "auroc_with": 0.8972
+    }
+  },
+  "by_mismatch": {
+    "2": {
+      "rows": 74,
+      "positives": 51,
+      "ratio": 1.054,
+      "p": 0.13613729178905487,
+      "auprc": 0.7135,
+      "chance": 0.6892
+    },
+    "3": {
+      "rows": 1110,
+      "positives": 292,
+      "ratio": 1.252,
+      "p": 0.016431236639618874,
+      "auprc": 0.3235,
+      "chance": 0.2631
+    },
+    "4": {
+      "rows": 11722,
+      "positives": 444,
+      "ratio": 1.164,
+      "p": 0.0030446727760136127,
+      "auprc": 0.0471,
+      "chance": 0.0379
+    }
+  }
+}

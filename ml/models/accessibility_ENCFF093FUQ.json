@@ -1,0 +1,103 @@
+{
+  "track": "ENCFF093FUQ.bigWig",
+  "flank": 250,
+  "splits": {
+    "train": {
+      "rows": 26725,
+      "covered": 0.9797,
+      "mean_raw_signal": 0.7291
+    },
+    "val": {
+      "rows": 7350,
+      "covered": 0.9693,
+      "mean_raw_signal": 0.8152
+    },
+    "test": {
+      "rows": 12971,
+      "covered": 0.9711,
+      "mean_raw_signal": 0.7792
+    }
+  },
+  "separation": {
+    "CHANGEseq (tup ici)": {
+      "positive_mean": 0.4176,
+      "negative_mean": 0.4427,
+      "ratio": 0.931,
+      "mannwhitney_p": 1.0
+    },
+    "GUIDEseq (hucre ici)": {
+      "positive_mean": 0.5398,
+      "negative_mean": 0.4497,
+      "ratio": 1.26,
+      "mannwhitney_p": 3.0988371868545528e-09
+    }
+  },
+  "accessibility_alone_auprc": 0.0839,
+  "combined": {
+    "CFD": {
+      "alone": 0.4331,
+      "with_accessibility": 0.4251,
+      "delta": -0.008,
+      "auroc_alone": 0.8709,
+      "auroc_with": 0.8738
+    },
+    "MIT": {
+      "alone": 0.3735,
+      "with_accessibility": 0.3685,
+      "delta": -0.005,
+      "auroc_alone": 0.8081,
+      "auroc_with": 0.8088
+    },
+    "model": {
+      "alone": 0.431,
+      "with_accessibility": 0.4011,
+      "delta": -0.0298,
+      "auroc_alone": 0.9013,
+      "auroc_with": 0.8979
+    }
+  },
+  "interaction": {
+    "CFD": {
+      "alone": 0.4331,
+      "with_interaction": 0.4563,
+      "delta": 0.0232,
+      "coef_score": 4.1035,
+      "coef_accessibility": 2.5558,
+      "coef_interaction": -2.2703
+    },
+    "model": {
+      "alone": 0.431,
+      "with_interaction": 0.4598,
+      "delta": 0.0288,
+      "coef_score": 2.1336,
+      "coef_accessibility": 2.2478,
+      "coef_interaction": -2.0368
+    }
+  },
+  "by_mismatch": {
+    "2": {
+      "rows": 74,
+      "positives": 51,
+      "ratio": 0.871,
+      "p": 0.5923455953598022,
+      "auprc": 0.6673,
+      "chance": 0.6892
+    },
+    "3": {
+      "rows": 1110,
+      "positives": 292,
+      "ratio": 1.265,
+      "p": 0.015385491773486137,
+      "auprc": 0.3124,
+      "chance": 0.2631
+    },
+    "4": {
+      "rows": 11722,
+      "positives": 444,
+      "ratio": 1.268,
+      "p": 1.7479940652265213e-05,
+      "auprc": 0.0493,
+      "chance": 0.0379
+    }
+  }
+}

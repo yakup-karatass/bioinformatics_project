@@ -10,3 +10,8 @@ __pycache__/
 *.egg-info/
 .env
 *.so
+
+# Generated arrays, regenerable from ml/prepare_data.py
+ml/data/
+# ENCODE tracks, ~1 GB each
+ml/encode/
