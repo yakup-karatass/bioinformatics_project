@@ -23,12 +23,16 @@ Sequence comes from the Ensembl REST API, so no local genome is needed.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import os
+import re
 import sys
 import time
 import urllib.error
 import urllib.request
 from dataclasses import asdict, dataclass
+from pathlib import Path
 
 ENSEMBL = "https://rest.ensembl.org"
 SPACER_LENGTH = 20
@@ -63,6 +67,37 @@ class Candidate:
     gene_fraction: float = 0.0
 
 
+CACHE_DIR = Path(os.environ.get("ENSEMBL_CACHE_DIR", "/tmp/ensembl-cache"))
+
+
+def _short_reason(error) -> str:
+    """A readable one-liner from an Ensembl error body.
+
+    When their service is down they answer with a full HTML error page, and
+    dumping that markup into the interface buries the actual problem.
+    """
+    try:
+        body = error.read().decode(errors="replace")
+    except Exception:  # noqa: BLE001 - the body is best-effort context
+        return ""
+    stripped = body.strip()
+    if stripped[:1] == "{":
+        try:
+            return str(json.loads(stripped).get("error", ""))[:160]
+        except ValueError:
+            pass
+    if "<html" in stripped[:200].lower() or stripped.startswith("<!doctype"):
+        heading = re.search(r"<h1[^>]*>(.*?)</h1>", stripped, re.I | re.S)
+        return (heading.group(1).strip() if heading
+                else "service temporarily unavailable")
+    return " ".join(stripped.split())[:160]
+
+
+def _cache_key(path: str, body: dict | None) -> Path:
+    raw = path + ("\n" + json.dumps(body, sort_keys=True) if body else "")
+    return CACHE_DIR / (hashlib.sha256(raw.encode()).hexdigest()[:32] + ".json")
+
+
 def _request(path: str, body: dict | None = None, attempts: int = 3):
     """One Ensembl call, retried on the transient failures their API throws.
 
@@ -70,6 +105,16 @@ def _request(path: str, body: dict | None = None, attempts: int = 3):
     attempt makes the tool look broken when it is not.  A 400 means the symbol
     is wrong, so it is not retried.
     """
+    # Reference sequence does not change between releases, so a successful
+    # answer is cached indefinitely.  This also means a demo keeps working
+    # through an Ensembl outage, as long as the gene was fetched once before.
+    cached = _cache_key(path, body)
+    if cached.is_file():
+        try:
+            return json.loads(cached.read_text())
+        except (OSError, ValueError):
+            pass  # unreadable cache entry: fall through and refetch
+
     data = json.dumps(body).encode() if body is not None else None
     headers = {"Accept": "application/json"}
     if data is not None:
@@ -80,17 +125,23 @@ def _request(path: str, body: dict | None = None, attempts: int = 3):
         request = urllib.request.Request(f"{ENSEMBL}{path}", data=data, headers=headers)
         try:
             with urllib.request.urlopen(request, timeout=60) as response:
-                return json.loads(response.read().decode())
+                payload = json.loads(response.read().decode())
+            try:
+                CACHE_DIR.mkdir(parents=True, exist_ok=True)
+                cached.write_text(json.dumps(payload))
+            except OSError:
+                pass  # a read-only cache directory is not worth failing over
+            return payload
         except urllib.error.HTTPError as error:
-            detail = error.read().decode()[:200]
+            detail = _short_reason(error)
             if error.code < 500:
                 raise RuntimeError(f"Ensembl {error.code}: {detail}") from error
-            last = f"{error.code}: {detail}"
+            last = f"{error.code} {detail}"
         except (urllib.error.URLError, TimeoutError) as error:
             last = str(getattr(error, "reason", error))
         if attempt < attempts - 1:
             time.sleep(2 ** attempt)
-    raise RuntimeError(f"Ensembl {attempts} denemede yanit vermedi ({last})")
+    raise RuntimeError(f"Ensembl did not respond after {attempts} attempts ({last})")
 
 
 def lookup_gene(symbol: str, species: str = "homo_sapiens") -> dict:
@@ -98,7 +149,7 @@ def lookup_gene(symbol: str, species: str = "homo_sapiens") -> dict:
     gene = _request(f"/lookup/symbol/{species}/{symbol}?expand=1")
     for field in ("seq_region_name", "start", "end", "strand"):
         if field not in gene:
-            raise RuntimeError(f"Ensembl yaniti beklenen alani icermiyor: {field}")
+            raise RuntimeError(f"Ensembl response is missing the field {field!r}")
     return gene
 
 
@@ -137,7 +188,7 @@ def fetch_sequences(chrom: str, windows: list[tuple[int, int]]) -> dict[tuple[in
     """
     for start, end in windows:
         if end - start + 1 > MAX_SPAN:
-            raise RuntimeError(f"istenen bolge cok buyuk: {end - start + 1:,} bp")
+            raise RuntimeError(f"requested region is too large: {end - start + 1:,} bp")
 
     out: dict[tuple[int, int], str] = {}
     for batch_start in range(0, len(windows), 50):
@@ -146,13 +197,13 @@ def fetch_sequences(chrom: str, windows: list[tuple[int, int]]) -> dict[tuple[in
         payload = _request("/sequence/region/human", body={"regions": regions})
         if len(payload) != len(batch):
             raise RuntimeError(
-                f"Ensembl {len(batch)} bolge icin {len(payload)} dizi dondurdu")
+                f"Ensembl returned {len(payload)} sequences for {len(batch)} regions")
         # The API preserves request order, which is how each sequence is
         # matched back to its window.
         for (start, end), record in zip(batch, payload):
             sequence = record.get("seq")
             if not sequence:
-                raise RuntimeError(f"Ensembl {chrom}:{start}..{end} icin dizi vermedi")
+                raise RuntimeError(f"Ensembl returned no sequence for {chrom}:{start}..{end}")
             out[(start, end)] = sequence.upper()
     return out
 
@@ -174,26 +225,26 @@ def score_spacer(spacer: str) -> tuple[float, list[str], float]:
     # be transcribed.  This is the one rule that disqualifies rather than
     # penalises.
     if "TTTT" in spacer:
-        warnings.append("poly-T (Pol III sonlandirici)")
+        warnings.append("poly-T (Pol III terminator)")
         score *= 0.2
 
     if gc < 0.30 or gc > 0.75:
-        warnings.append(f"asiri GC ({gc:.0%})")
+        warnings.append(f"extreme GC ({gc:.0%})")
         score *= 0.6
     elif not 0.40 <= gc <= 0.65:
-        warnings.append(f"GC optimal disi ({gc:.0%})")
+        warnings.append(f"GC outside optimum ({gc:.0%})")
         score *= 0.85
 
     # PAM-proximal base: G is favourable, C unfavourable (Doench et al. 2016).
     if spacer[-1] == "G":
         score *= 1.1
     elif spacer[-1] == "C":
-        warnings.append("3' ucunda C")
+        warnings.append("C at the 3' end")
         score *= 0.8
 
     for base in "ACGT":
         if base * 5 in spacer:
-            warnings.append(f"homopolimer ({base * 5})")
+            warnings.append(f"homopolymer ({base * 5})")
             score *= 0.7
             break
 
@@ -261,14 +312,16 @@ def design(symbol: str, limit: int = 20, whole_locus: bool = False,
         # Padding lets a PAM just outside an exon boundary still be found.
         windows = merge_windows(
             [(max(1, s - padding), e + padding) for s, e in exons])
-        region_note = f"{len(exons)} ekzon, {len(windows)} istek (+/-{padding} bp)"
+        batches = (len(windows) + 49) // 50
+        region_note = (f"{len(exons)} exons, {len(windows)} windows, "
+                       f"{batches} Ensembl request(s) (+/-{padding} bp)")
         # Position is measured along the transcript, not the gene record: the
         # two differ when other isoforms extend the gene's span, which would
         # otherwise squeeze every exon into part of the 0-1 range.
         span_start, span_end = transcript["start"], transcript["end"]
     else:
         windows = [(gene_start, gene_end)]
-        region_note = "tum lokus"
+        region_note = "whole locus"
         span_start, span_end = gene_start, gene_end
 
     sequences = fetch_sequences(chrom, windows)
@@ -292,7 +345,7 @@ def design(symbol: str, limit: int = 20, whole_locus: bool = False,
         fraction = offset / span if gene_on_plus else 1.0 - offset / span
         candidate.gene_fraction = round(min(max(fraction, 0.0), 1.0), 3)
         if candidate.gene_fraction > 0.75:
-            candidate.warnings.append("gec ekzon (3' ucuna yakin)")
+            candidate.warnings.append("late exon (near the 3' end)")
             candidate.rule_score = round(candidate.rule_score * 0.7, 3)
 
     candidates.sort(key=lambda c: (-c.rule_score, c.gene_fraction))
@@ -337,9 +390,9 @@ def main() -> int:
     print(f"{result['gene']}  {result['ensembl_id']}  "
           f"{result['chrom']}:{result['gene_start']}-{result['gene_end']} "
           f"({result['gene_strand']})  {result['assembly']}")
-    print(f"taranan: {result['scanned']}   bulunan aday: {result['n_candidates']:,}\n")
-    print(f"{'spacer':<22} {'PAM':<5} {'strand':<7} {'kesim':>12} {'GC':>5} "
-          f"{'gen%':>5} {'skor':>5}  uyarilar")
+    print(f"scanned: {result['scanned']}   candidates: {result['n_candidates']:,}\n")
+    print(f"{'spacer':<22} {'PAM':<5} {'strand':<7} {'cut':>12} {'GC':>5} "
+          f"{'gene%':>5} {'score':>5}  flags")
     print("-" * 102)
     for candidate in result["candidates"]:
         print(f"{candidate['spacer']:<22} {candidate['pam']:<5} "
@@ -348,8 +401,7 @@ def main() -> int:
               f"{candidate['gene_fraction'] * 100:>4.0f}% "
               f"{candidate['rule_score']:>5.2f}  "
               f"{', '.join(candidate['warnings'])}")
-    print("\nskorlar kural tabanli bir filtredir, egitilmis bir verimlilik "
-          "modeli degildir")
+    print("\nscores are a rule-based filter, not a trained efficiency model")
     return 0
 
 

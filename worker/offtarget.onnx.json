@@ -1,0 +1,13 @@
+{
+  "source_checkpoint": "offtarget.pt",
+  "opset": 17,
+  "inputs": {
+    "x": "(batch, 20, 16) float32, guide/target pair one-hot"
+  },
+  "outputs": {
+    "score": "(batch,) probability",
+    "attention": "(batch, 20) weight per spacer position"
+  },
+  "max_export_error": 2.980232238769531e-07,
+  "test_auprc": 0.431
+}

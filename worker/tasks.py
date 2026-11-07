@@ -5,6 +5,7 @@ import crispr_engine  # pybind11 module compiled from engine/
 from celery.exceptions import SoftTimeLimitExceeded
 from celery.utils.log import get_task_logger
 
+import model_runtime
 from celery_app import app
 from scoring import (
     CFD_TABLE_VERSION,
@@ -18,7 +19,7 @@ log = get_task_logger(__name__)
 
 # Bump whenever the scoring output changes shape or values, so cached results
 # from an older build are distinguishable from current ones.
-SCORING_VERSION = 2
+SCORING_VERSION = 3
 
 
 @app.task(
@@ -48,27 +49,41 @@ def search_offtargets_task(self, query: str, max_mismatch: int = 3) -> dict:
         h["cfd_score"] = cfd_score(query, h["target"], h["pam"])
         h["alignment"] = alignment_string(query, h["target"])
 
+    # One batched call for the whole hit list rather than one per site.
+    models = ["MIT (Hsu et al. 2013)", "CFD (Doench et al. 2016)"]
+    scores, attention = model_runtime.score_pairs(
+        [query] * len(hits), [h["target"] for h in hits])
+    if scores is not None:
+        models.append("CNN-BiLSTM+attention (this project)")
+        for hit, score, weights in zip(hits, scores, attention):
+            hit["model_score"] = round(float(score), 6)
+            hit["attention"] = [round(float(w), 5) for w in weights]
+
     return {
         "query": query,
         "max_mismatch": max_mismatch,
-        # The same engine can search a toy FASTA, chr22, or a full GRCh38 index.
-        # Deployment selects the truthful label without coupling it to a filename.
+        # The same engine can search a toy FASTA, chr22, or a full GRCh38
+        # index.  Deployment selects the truthful label without coupling it
+        # to a filename.
         "assembly": os.getenv("CRISPR_ASSEMBLY", "GRCh38"),
         "coordinate_system": "0-based, half-open",
         "n_hits": len(hits),
         "hits_by_mismatch": by_mm,
         "scoring": {
-            "models": ["MIT (Hsu et al. 2013)", "CFD (Doench et al. 2016)"],
+            "models": models,
             "scoring_version": SCORING_VERSION,
             "cfd_table_version": CFD_TABLE_VERSION,
+            "model_available": scores is not None,
             "mit_guide_specificity": guide_specificity(hits),
             "note": (
-                "MIT scores are on a 0-100 relative activity scale and CFD on 0-1; "
-                "for both, higher means higher predicted off-target activity. "
-                "This search accepts only NGG PAMs, so the CFD PAM term is always 1.0."
+                "MIT scores are on a 0-100 relative activity scale; CFD and the "
+                "model are on 0-1. For all three, higher means higher predicted "
+                "off-target activity. This search accepts only NGG PAMs, so the "
+                "CFD PAM term is always 1.0."
             ),
         },
         "elapsed_s": round(time.perf_counter() - t0, 3),
-        # {chrom,start,end,strand,mismatches,target,pam,mit_score,cfd_score,alignment}
+        # {chrom,start,end,strand,mismatches,target,pam,
+        #  mit_score,cfd_score,alignment,model_score,attention}
         "hits": hits,
     }

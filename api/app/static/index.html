@@ -1,0 +1,679 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CRISPR gRNA Design &amp; Off-Target Risk</title>
+<script src="https://cdn.jsdelivr.net/npm/igv@3.8.10/dist/igv.js"></script>
+<style>
+  :root {
+    --ink: #1a1d21;
+    --muted: #666c75;
+    --line: #dfe3e8;
+    --bg: #ffffff;
+    --panel: #f7f8fa;
+    --accent: #1f6feb;
+    --good: #1a7f37;
+    --warn: #9a6700;
+    --bad: #b42318;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 24px 16px 64px;
+    font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    color: var(--ink); background: var(--bg);
+  }
+  .wrap { max-width: 1100px; margin: 0 auto; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  .sub { color: var(--muted); margin: 0 0 24px; }
+  section { margin-bottom: 28px; }
+  h2 { font-size: 15px; margin: 0 0 10px; font-weight: 600; }
+
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  input[type=text], select {
+    padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px;
+    font: inherit; min-width: 140px;
+  }
+  button {
+    padding: 8px 14px; border: 1px solid var(--accent); border-radius: 6px;
+    background: var(--accent); color: #fff; font: inherit; cursor: pointer;
+  }
+  button:disabled { opacity: .5; cursor: default; }
+  button.ghost { background: #fff; color: var(--accent); }
+  label.inline { color: var(--muted); display: flex; gap: 6px; align-items: center; }
+
+  .note { color: var(--muted); font-size: 13px; }
+  .err { color: var(--bad); }
+  .panel {
+    background: var(--panel); border: 1px solid var(--line);
+    border-radius: 8px; padding: 12px 14px;
+  }
+
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+  th { font-weight: 600; color: var(--muted); white-space: nowrap; }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  tr.pick { cursor: pointer; }
+  tr.pick:hover { background: #eef3fb; }
+  tr.on { background: #e7f0fd; }
+
+  .tag {
+    display: inline-block; padding: 1px 6px; border-radius: 4px;
+    font-size: 11px; background: #fff3cd; color: var(--warn);
+    border: 1px solid #f0d58c; margin-right: 4px;
+  }
+  .scroll { max-height: 420px; overflow: auto; }
+  #igv { border: 1px solid var(--line); border-radius: 8px; min-height: 40px; }
+  .hidden { display: none; }
+  .legend span { margin-right: 14px; }
+  .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 4px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <h1>CRISPR-Cas9 gRNA Design &amp; Off-Target Risk</h1>
+  <p class="sub">Pick a gene, review candidate guides, assess off-target cleavage risk.</p>
+
+  <section>
+    <h2>1. Target gene</h2>
+    <div class="row">
+      <input type="text" id="gene" value="HBB" placeholder="gene symbol, e.g. HBB">
+      <label class="inline"><input type="checkbox" id="wholeLocus"> include introns</label>
+      <button id="designBtn">Find candidate guides</button>
+      <span id="designMsg" class="note"></span>
+    </div>
+  </section>
+
+  <section id="geneInfo" class="hidden">
+    <div class="panel" id="geneInfoBody"></div>
+  </section>
+
+  <section id="candidatesBox" class="hidden">
+    <h2>2. Candidate guides <span class="note" id="candCount"></span></h2>
+    <p class="note">Click a row to mark its cut site in the browser and scan it for
+      off-targets. The score is a rule-based filter, not a trained efficiency
+      model.</p>
+    <div class="scroll"><table id="candidates"></table></div>
+  </section>
+
+  <section id="browserBox" class="hidden">
+    <h2>3. Genome browser</h2>
+    <p class="note legend">
+      <span><i class="dot" style="background:#1f6feb"></i>candidate guide</span>
+      <span><i class="dot" style="background:#b42318"></i>selected guide</span>
+      <span><i class="dot" style="background:#9a6700"></i>off-target site</span>
+    </p>
+    <div id="igv"></div>
+    <p class="note" id="igvMsg"></p>
+  </section>
+
+  <section id="offBox" class="hidden">
+    <h2>4. Off-target analysis
+      <button id="csvBtn" class="ghost" disabled
+              style="float:right;font-size:13px;padding:4px 10px">
+        Download CSV</button></h2>
+    <div class="panel" id="offSummary"></div>
+    <div class="scroll" style="margin-top:10px"><table id="offTargets"></table></div>
+
+    <div id="riskMapBox" class="hidden" style="margin-top:18px">
+      <h2>Where in the genome</h2>
+      <p class="note">Every match for this guide, placed on its chromosome. Colour is
+        the CFD score: red is a site predicted to be cut efficiently, green one that
+        is probably tolerated. The on-target site is marked in blue, and the number after each chromosome is how many off-target
+        sites it carries. Hover a mark for its coordinates.</p>
+      <div id="riskMap"></div>
+    </div>
+
+    <div id="attentionBox" class="hidden" style="margin-top:18px">
+      <h2>What the model attends to</h2>
+      <p class="note" id="attentionNote"></p>
+      <div id="attention"></div>
+    </div>
+  </section>
+
+</div>
+
+<script>
+"use strict";
+
+// Same origin as the API, so no CORS and no configuration to get wrong.
+const API = "/api/v1/grna";
+
+let browser = null;        // the IGV instance, created on first search
+let candidates = [];
+let geneInfo = null;
+let selected = null;
+let pollTimer = null;
+let lastResult = null;      // kept so the CSV button can re-serialise it
+let lastCandidate = null;
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) =>
+  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+// A 500 from FastAPI is plain text, not JSON.  Parsing it blindly hides the
+// real message behind a "not valid JSON" error, so read the body once and
+// decide afterwards.
+async function readJson(response) {
+  const text = await response.text();
+  let payload = null;
+  try {
+    payload = JSON.parse(text);
+  } catch (error) {
+    if (!response.ok) {
+      throw new Error(`${response.status} ${response.statusText}: ` +
+                      text.slice(0, 200));
+    }
+    throw new Error("Server returned a non-JSON response: " + text.slice(0, 200));
+  }
+  if (!response.ok) {
+    throw new Error(payload.detail || `${response.status} ${response.statusText}`);
+  }
+  return payload;
+}
+
+// Ensembl reports bare contig names ("11"); IGV's hg38 wants "chr11".
+const toIgvChrom = (chrom) => /^(chr|toy)/i.test(chrom) ? chrom : "chr" + chrom;
+// The toy index is synthetic, so its coordinates mean nothing on hg38.
+const plottable = (chrom) => /^(chr)?([0-9]{1,2}|X|Y|M|MT)$/i.test(chrom);
+
+function scoreColour(score) {
+  if (score >= 0.85) return "var(--good)";
+  if (score >= 0.5) return "var(--warn)";
+  return "var(--bad)";
+}
+
+// ---------------------------------------------------------------- design
+
+async function findGuides() {
+  const gene = $("gene").value.trim();
+  if (!gene) return;
+
+  $("designBtn").disabled = true;
+  $("designMsg").textContent = "Querying Ensembl…";
+  $("designMsg").className = "note";
+
+  try {
+    const response = await fetch(`${API}/design`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        gene,
+        limit: 50,
+        whole_locus: $("wholeLocus").checked,
+      }),
+    });
+    const payload = await readJson(response);
+
+    geneInfo = payload;
+    candidates = payload.candidates;
+    $("designMsg").textContent = "";
+    renderGeneInfo(payload);
+    renderCandidates(payload.candidates);
+    await showBrowser(payload);
+  } catch (error) {
+    $("designMsg").textContent = String(error.message || error);
+    $("designMsg").className = "note err";
+  } finally {
+    $("designBtn").disabled = false;
+  }
+}
+
+function renderGeneInfo(data) {
+  $("geneInfo").classList.remove("hidden");
+  $("geneInfoBody").innerHTML = `
+    <strong>${esc(data.gene)}</strong>
+    <span class="mono note">${esc(data.ensembl_id || "")}</span><br>
+    <span class="note">
+      ${esc(data.chrom)}:${data.gene_start.toLocaleString("en-US")}–${data.gene_end.toLocaleString("en-US")}
+      (${esc(data.gene_strand)} strand) · ${esc(data.assembly)} ·
+      scanned: ${esc(data.scanned)} ·
+      candidates: ${data.n_candidates.toLocaleString("en-US")}
+    </span>`;
+}
+
+function renderCandidates(rows) {
+  $("candidatesBox").classList.remove("hidden");
+  $("candCount").textContent = `(top ${rows.length})`;
+
+  const header = `<thead><tr>
+      <th>spacer</th><th>PAM</th><th>strand</th><th>cut site</th>
+      <th>GC</th><th>gene%</th><th>score</th><th>flags</th><th></th>
+    </tr></thead>`;
+
+  const body = rows.map((candidate, index) => `
+    <tr class="pick" data-i="${index}">
+      <td class="mono">${esc(candidate.spacer)}</td>
+      <td class="mono">${esc(candidate.pam)}</td>
+      <td>${esc(candidate.strand)}</td>
+      <td class="num">${candidate.cut_site.toLocaleString("en-US")}</td>
+      <td class="num">${(candidate.gc_content * 100).toFixed(0)}%</td>
+      <td class="num">${(candidate.gene_fraction * 100).toFixed(0)}%</td>
+      <td class="num" style="color:${scoreColour(candidate.rule_score)}">
+        ${candidate.rule_score.toFixed(2)}</td>
+      <td>${candidate.warnings.map((w) => `<span class="tag">${esc(w)}</span>`).join("")}</td>
+      <td><button class="ghost" data-run="${index}">Scan</button></td>
+    </tr>`).join("");
+
+  const table = $("candidates");
+  table.innerHTML = header + "<tbody>" + body + "</tbody>";
+
+  table.querySelectorAll("tr.pick").forEach((row) => {
+    row.addEventListener("click", (event) => {
+      const index = Number(row.dataset.i);
+      select(index);
+      if (event.target.dataset.run !== undefined) scanOffTargets(index);
+    });
+  });
+}
+
+function select(index) {
+  selected = index;
+  document.querySelectorAll("#candidates tr.pick")
+    .forEach((row) => row.classList.toggle("on", Number(row.dataset.i) === index));
+  drawCandidateTrack();
+  const candidate = candidates[index];
+  if (browser && plottable(candidate.chrom)) {
+    const centre = candidate.cut_site;
+    browser.search(`${toIgvChrom(candidate.chrom)}:${centre - 150}-${centre + 150}`);
+  }
+}
+
+// ---------------------------------------------------------------- IGV
+
+async function showBrowser(data) {
+  $("browserBox").classList.remove("hidden");
+  if (!plottable(data.chrom)) {
+    $("igvMsg").textContent = "This contig cannot be shown on hg38.";
+    return;
+  }
+  if (browser) {
+    browser.search(`${toIgvChrom(data.chrom)}:${data.gene_start}-${data.gene_end}`);
+    drawCandidateTrack();
+    return;
+  }
+  try {
+    $("igvMsg").textContent = "Loading hg38…";
+    browser = await igv.createBrowser($("igv"), {
+      genome: "hg38",
+      locus: `${toIgvChrom(data.chrom)}:${data.gene_start}-${data.gene_end}`,
+    });
+    $("igvMsg").textContent = "";
+    drawCandidateTrack();
+  } catch (error) {
+    // The page stays usable without the browser; the tables carry the data.
+    $("igvMsg").textContent = "Genome browser failed to load: " + (error.message || error);
+    $("igvMsg").className = "note err";
+  }
+}
+
+async function replaceTrack(name, features, colour) {
+  if (!browser) return;
+  const existing = browser.findTracks("name", name);
+  existing.forEach((track) => browser.removeTrack(track));
+  if (!features.length) return;
+  await browser.loadTrack({
+    name, type: "annotation", displayMode: "EXPANDED",
+    color: colour, height: 60, features,
+  });
+}
+
+function drawCandidateTrack() {
+  if (!browser || !candidates.length) return;
+  const features = candidates
+    .filter((candidate) => plottable(candidate.chrom))
+    .map((candidate, index) => ({
+      chr: toIgvChrom(candidate.chrom),
+      start: candidate.start,
+      end: candidate.end,
+      name: candidate.spacer,
+      strand: candidate.strand,
+      color: index === selected ? "#b42318" : "#1f6feb",
+    }));
+  replaceTrack("Candidate guides", features, "#1f6feb");
+}
+
+function drawOffTargetTrack(hits) {
+  const features = hits
+    .filter((hit) => plottable(hit.chrom))
+    .map((hit) => ({
+      chr: toIgvChrom(hit.chrom),
+      start: hit.start,
+      end: hit.end,
+      name: `${hit.mismatches} mismatches · CFD ${(hit.cfd_score ?? 0).toFixed(3)}`,
+      strand: hit.strand,
+    }));
+  replaceTrack("Off-target sites", features, "#9a6700");
+  if (!features.length && hits.length) {
+    $("igvMsg").textContent =
+      "Off-target sites come from a synthetic index and cannot be shown on hg38.";
+  }
+}
+
+// ---------------------------------------------------------------- off-target
+
+async function scanOffTargets(index) {
+  const candidate = candidates[index];
+  clearInterval(pollTimer);
+
+  $("offBox").classList.remove("hidden");
+  $("offSummary").innerHTML =
+    `Starting scan for <span class="mono">${esc(candidate.spacer)}</span>…`;
+  $("offTargets").innerHTML = "";
+  // Both panels describe one specific guide.  Leaving the previous guide's
+  // chart on screen while the next scan runs would attribute it to the wrong
+  // guide, which is worse than showing nothing.
+  $("attentionBox").classList.add("hidden");
+  $("riskMapBox").classList.add("hidden");
+  lastResult = null;
+  lastCandidate = null;
+  $("csvBtn").disabled = true;
+
+  try {
+    const response = await fetch(`${API}/search`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ query: candidate.spacer, max_mismatch: 4 }),
+    });
+    const job = await readJson(response);
+    poll(job.job_id, candidate);
+  } catch (error) {
+    $("offSummary").innerHTML = `<span class="err">${esc(error.message || error)}</span>`;
+  }
+}
+
+function poll(jobId, candidate) {
+  const started = Date.now();
+  pollTimer = setInterval(async () => {
+    let status;
+    try {
+      status = await readJson(await fetch(`${API}/jobs/${jobId}`));
+    } catch (error) {
+      return; // transient; the next tick retries
+    }
+    const seconds = ((Date.now() - started) / 1000).toFixed(0);
+
+    if (status.status === "DONE") {
+      clearInterval(pollTimer);
+      renderOffTargets(status.result, candidate);
+    } else if (status.status === "FAILED") {
+      clearInterval(pollTimer);
+      $("offSummary").innerHTML =
+        `<span class="err">Scan failed: ${esc(status.error || "")}</span>`;
+    } else {
+      $("offSummary").textContent = `${status.status} · ${seconds}s`;
+    }
+  }, 700);
+}
+
+// Colour the mismatching bases rather than printing a row of pipes: the
+// position of a mismatch is what decides how dangerous it is, and a wall of
+// identical characters hides it.
+function alignmentHtml(alignment, target) {
+  if (!alignment) return "";
+  return [...alignment].map((mark, i) =>
+    mark === "X"
+      ? `<span style="color:var(--bad);font-weight:700">${esc(target[i] || "")}</span>`
+      : `<span style="color:var(--line)">${esc(target[i] || "")}</span>`
+  ).join("");
+}
+
+// The model's attention, averaged over this guide's off-targets.  It is the
+// only view of what the network used, and the expected shape -- rising
+// toward the PAM-proximal end -- is a claim a reader can check.
+function drawAttention(hits) {
+  const withAttention = hits.filter((hit) => Array.isArray(hit.attention));
+  const box = $("attentionBox");
+  if (!withAttention.length) {
+    box.classList.add("hidden");
+    return;
+  }
+  const length = withAttention[0].attention.length;
+  const mean = Array.from({ length }, (_, i) =>
+    withAttention.reduce((sum, hit) => sum + hit.attention[i], 0) / withAttention.length);
+  const peak = Math.max(...mean);
+
+  // How many of these sites are mismatched at each position.  Attention
+  // usually tracks this, and saying so is more honest than asserting a fixed
+  // PAM-proximal shape: that tendency holds on average over the test set, not
+  // for any one guide.
+  const mismatchCount = Array.from({ length }, (_, i) =>
+    withAttention.filter((hit) => (hit.alignment || "")[i] === "X").length);
+  const mismatched = mismatchCount.filter(Boolean).length;
+
+  const width = 520, height = 104, pad = 26;
+  const barWidth = (width - pad * 2) / length;
+  const bars = mean.map((value, i) => {
+    const barHeight = (value / peak) * (height - 48);
+    return `<rect x="${pad + i * barWidth + 1}" y="${height - 32 - barHeight}"
+              width="${barWidth - 2}" height="${barHeight}"
+              fill="var(--accent)" opacity="${0.45 + 0.55 * value / peak}">
+              <title>position ${i + 1}: ${value.toFixed(4)}</title></rect>`;
+  }).join("");
+
+  // A tick under every position where at least one of these sites differs
+  // from the guide.  Without it the peaks look arbitrary.
+  const ticks = mismatchCount.map((count, i) => count
+    ? `<rect x="${pad + i * barWidth + 1}" y="${height - 28}"
+             width="${barWidth - 2}" height="3" rx="1.5" fill="var(--bad)"
+             opacity="${0.35 + 0.65 * count / withAttention.length}">
+         <title>position ${i + 1}: mismatched in ${count} of ${withAttention.length} site${
+           withAttention.length === 1 ? "" : "s"}</title></rect>`
+    : "").join("");
+
+  box.classList.remove("hidden");
+  $("attentionNote").innerHTML = withAttention.length === 1
+    ? `Attention weights for this guide's single off-target site. Red ticks mark the
+       ${mismatched} mismatched position${mismatched === 1 ? "" : "s"}; the model
+       generally weights these most heavily, so the peaks should sit near them.`
+    : `Mean attention weight across this guide's ${withAttention.length} off-target
+       sites. Red ticks mark positions that are mismatched in at least one of them,
+       shaded by how many. Across the test set as a whole the model leans toward
+       PAM-proximal positions, matching seed-region biology, but for any single
+       guide the weights follow where that guide's mismatches actually fall.`;
+  $("attention").innerHTML = `
+    <svg viewBox="0 0 ${width} ${height}" width="100%" style="max-width:${width}px">
+      ${bars}${ticks}
+      <text x="${pad}" y="${height - 4}" font-size="10" fill="var(--muted)">1 (5')</text>
+      <text x="${width - pad}" y="${height - 4}" font-size="10" fill="var(--muted)"
+            text-anchor="end">${length} (PAM)</text>
+    </svg>`;
+}
+
+// GRCh38 primary assembly, in base pairs.  Hard-coded because the lanes have
+// to be drawn to scale before any result arrives, and these do not change
+// between releases of the same assembly.
+const CHROM_LENGTHS = {
+  "1": 248956422, "2": 242193529, "3": 198295559, "4": 190214555,
+  "5": 181538259, "6": 170805979, "7": 159345973, "8": 145138636,
+  "9": 138394717, "10": 133797422, "11": 135086622, "12": 133275309,
+  "13": 114364328, "14": 107043718, "15": 101991189, "16": 90338345,
+  "17": 83257441, "18": 80373285, "19": 58617616, "20": 64444167,
+  "21": 46709983, "22": 50818468, "X": 156040895, "Y": 57227415,
+};
+const CHROM_ORDER = Object.keys(CHROM_LENGTHS);
+const bareChrom = (chrom) => String(chrom).replace(/^chr/i, "").toUpperCase();
+
+// A guide's risk is not one number: three mismatches in a gene desert matter
+// less than one in an exon elsewhere.  Showing where the matches fall, to
+// scale, is the part a score cannot carry.
+function drawRiskMap(hits, assembly) {
+  const box = $("riskMapBox");
+  const usable = hits.filter((hit) => CHROM_LENGTHS[bareChrom(hit.chrom)]);
+  if (!usable.length || assembly === "toy") {
+    box.classList.add("hidden");
+    return;
+  }
+
+  const longest = CHROM_LENGTHS["1"];
+  const labelWidth = 34, width = 640, laneHeight = 15, markHeight = 11;
+  const trackWidth = width - labelWidth - 8;
+  const height = CHROM_ORDER.length * laneHeight + 6;
+
+  const byChrom = new Map();
+  for (const hit of usable) {
+    const key = bareChrom(hit.chrom);
+    if (!byChrom.has(key)) byChrom.set(key, []);
+    byChrom.get(key).push(hit);
+  }
+
+  const lanes = CHROM_ORDER.map((chrom, row) => {
+    const y = row * laneHeight + 3;
+    const laneWidth = (CHROM_LENGTHS[chrom] / longest) * trackWidth;
+    // On-target last, so it stays visible where it lands within a pixel of a
+    // nearby off-target -- which is the common case, since the near-identical
+    // sites tend to be in the same neighbourhood.
+    const ordered = (byChrom.get(chrom) || [])
+      .slice().sort((a, b) => (a.mismatches === 0) - (b.mismatches === 0));
+    const marks = ordered.map((hit) => {
+      const x = labelWidth + (hit.start / CHROM_LENGTHS[chrom]) * laneWidth;
+      const onTarget = hit.mismatches === 0;
+      const colour = onTarget ? "var(--accent)" : scoreColour(1 - (hit.cfd_score ?? 0));
+      const model = hit.model_score !== undefined
+        ? `, model ${hit.model_score.toFixed(3)}` : "";
+      if (onTarget) {
+        return `<rect x="${x - 2}" y="${y - 2}" width="4" height="${markHeight + 4}"
+                  rx="1" fill="${colour}">
+                  <title>${esc(hit.chrom)}:${hit.start.toLocaleString("en-US")} ${"·"} on-target</title></rect>`;
+      }
+      return `<rect x="${x - 1.5}" y="${y}" width="3" height="${markHeight}"
+                fill="${colour}" opacity="${onTarget ? 1 : 0.85}">
+                <title>${esc(hit.chrom)}:${hit.start.toLocaleString("en-US")} ${"\u00b7"} ${
+                  onTarget ? "on-target" : hit.mismatches + " mismatches"
+                }, CFD ${(hit.cfd_score ?? 0).toFixed(3)}${model}</title></rect>`;
+    }).join("");
+    // Two sites a few tens of kb apart share a pixel on a chromosome-wide
+    // lane, so the mark count is not readable.  The tally says how many are
+    // really there.
+    const offTargets = ordered.filter((hit) => hit.mismatches > 0).length;
+    const tally = offTargets
+      ? `<text x="${labelWidth + laneWidth + 5}" y="${y + markHeight - 1}" font-size="9"
+               fill="var(--muted)">${offTargets}</text>`
+      : "";
+    return `
+      <text x="${labelWidth - 6}" y="${y + markHeight - 1}" font-size="9.5"
+            fill="var(--muted)" text-anchor="end">${chrom}</text>
+      <rect x="${labelWidth}" y="${y + 3}" width="${laneWidth}" height="${markHeight - 6}"
+            rx="2" fill="var(--line)"></rect>
+      ${marks}${tally}`;
+  }).join("");
+
+  box.classList.remove("hidden");
+  $("riskMap").innerHTML = `
+    <svg viewBox="0 0 ${width} ${height}" width="100%" style="max-width:${width}px">
+      ${lanes}
+    </svg>`;
+}
+
+// ------------------------------------------------------------------- CSV
+
+// One row per match, every column the scan produced.  Spreadsheets are where
+// a result like this actually gets used, and retyping it by hand is how
+// coordinates get corrupted.
+function offTargetsCsv(result, candidate) {
+  const hits = result.hits || [];
+  const hasModel = hits.some((hit) => hit.model_score !== undefined);
+  const columns = ["chrom", "start", "end", "strand", "target", "pam",
+                   "mismatches", "alignment", "mit_score", "cfd_score"];
+  if (hasModel) columns.push("model_score");
+
+  const header = ["guide", "guide_pam", "guide_strand", "assembly",
+                  "coordinate_system", ...columns];
+  const quote = (value) => {
+    const text = value === undefined || value === null ? "" : String(value);
+    return /[",\n]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text;
+  };
+
+  const rows = hits.map((hit) => [
+    candidate.spacer, candidate.pam, candidate.strand,
+    result.assembly, result.coordinate_system,
+    ...columns.map((column) => hit[column]),
+  ].map(quote).join(","));
+
+  return [header.join(","), ...rows].join("\n");
+}
+
+function downloadCsv() {
+  if (!lastResult || !lastCandidate) return;
+  const blob = new Blob([offTargetsCsv(lastResult, lastCandidate)],
+                        { type: "text/csv;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `offtargets_${lastCandidate.spacer}.csv`;
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
+function renderOffTargets(result, candidate) {
+  lastResult = result;
+  lastCandidate = candidate;
+  $("csvBtn").disabled = false;
+  const hits = result.hits || [];
+  const offTargets = hits.filter((hit) => hit.mismatches > 0);
+  const specificity = result.scoring?.mit_guide_specificity;
+
+  $("offSummary").innerHTML = `
+    <strong class="mono">${esc(candidate.spacer)}</strong>
+    <span class="note">${esc(candidate.pam)} · ${esc(candidate.strand)} strand</span><br>
+    <span class="note">
+      ${esc(result.assembly)} · ${result.n_hits} matches
+      (${offTargets.length} off-target) ·
+      MIT specificity <strong>${specificity ?? "—"}</strong> ·
+      ${result.elapsed_s}s<br>
+      scorers: ${(result.scoring?.models || []).map(esc).join(" · ")}
+    </span>
+    ${result.assembly === "toy"
+      ? '<br><span class="note err">Synthetic toy index: these results are not biological.</span>'
+      : ""}`;
+
+  if (!offTargets.length) {
+    $("offTargets").innerHTML =
+      '<tbody><tr><td class="note">No off-target sites found at this limit.</td></tr></tbody>';
+    drawOffTargetTrack([]);
+    drawAttention([]);
+    drawRiskMap(hits, result.assembly);
+    return;
+  }
+
+  const hasModel = offTargets.some((hit) => hit.model_score !== undefined);
+
+  const header = `<thead><tr>
+      <th>position</th><th>strand</th><th>target</th><th>PAM</th>
+      <th>alignment</th><th>mismatches</th><th>MIT</th><th>CFD</th>
+      ${hasModel ? "<th>model</th>" : ""}
+    </tr></thead>`;
+
+  const body = offTargets.map((hit) => `
+    <tr>
+      <td class="mono">${esc(hit.chrom)}:${hit.start.toLocaleString("en-US")}</td>
+      <td>${esc(hit.strand)}</td>
+      <td class="mono">${esc(hit.target)}</td>
+      <td class="mono">${esc(hit.pam)}</td>
+      <td class="mono">${alignmentHtml(hit.alignment, hit.target)}</td>
+      <td class="num">${hit.mismatches}</td>
+      <td class="num">${(hit.mit_score ?? 0).toFixed(3)}</td>
+      <td class="num">${(hit.cfd_score ?? 0).toFixed(4)}</td>
+      ${hasModel
+        ? `<td class="num" style="font-weight:600">${hit.model_score.toFixed(4)}</td>`
+        : ""}
+    </tr>`).join("");
+
+  $("offTargets").innerHTML = header + "<tbody>" + body + "</tbody>";
+  drawAttention(offTargets);
+  drawOffTargetTrack(offTargets);
+  drawRiskMap(hits, result.assembly);
+}
+
+// ---------------------------------------------------------------- wiring
+
+$("designBtn").addEventListener("click", findGuides);
+$("csvBtn").addEventListener("click", downloadCsv);
+$("gene").addEventListener("keydown", (event) => {
+  if (event.key === "Enter") findGuides();
+});
+</script>
+</body>
+</html>

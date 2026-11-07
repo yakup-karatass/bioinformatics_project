@@ -1,9 +1,11 @@
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 import redis.asyncio as aioredis
 from celery import Celery
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 
 from app.config import settings
 from app.routers import design, grna
@@ -23,9 +25,9 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="gRNA Off-Target Orchestrator", version="1.1.0", lifespan=lifespan)
 
-# The React dev server runs on a different port, so the browser treats it as a
-# different origin and blocks every request without this.  Tighten the list
-# before anything is deployed.
+# The bundled page is served from this same app, so it needs no CORS at all.
+# These origins only matter for a separate dev server (a React/Vite run, say);
+# tighten the list before anything is deployed.
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173", "http://localhost:3000"],
@@ -40,3 +42,10 @@ app.include_router(design.router, prefix="/api/v1/grna", tags=["design"])
 @app.get("/healthz", include_in_schema=False)
 async def healthz():
     return {"status": "ok"}
+
+
+# Mounted last so it cannot shadow the API routes above.  Guarded because the
+# worker image does not ship the page.
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+if STATIC_DIR.is_dir():
+    app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="ui")

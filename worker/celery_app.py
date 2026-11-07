@@ -29,3 +29,9 @@ def _preload_index(**_):
     import crispr_engine
 
     crispr_engine.load_index(os.environ["CRISPR_INDEX_DIR"])
+
+    # Same reasoning for the scoring model: pay for it at boot, and find out
+    # here rather than inside the first user's request whether it is there.
+    import model_runtime
+
+    model_runtime.preload()
