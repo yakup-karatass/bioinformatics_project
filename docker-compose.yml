@@ -13,6 +13,11 @@ services:
       context: .
       dockerfile: api/Dockerfile
     ports: ["8000:8000"]
+    volumes:
+      # The page is also COPYed into the image, so the container works without
+      # this.  Mounting it means an interface change needs a page refresh
+      # rather than a full API rebuild.
+      - ./api/app/static:/srv/app/static:ro
     environment:
       REDIS_URL: redis://redis:6379/2
       CELERY_BROKER_URL: redis://redis:6379/0

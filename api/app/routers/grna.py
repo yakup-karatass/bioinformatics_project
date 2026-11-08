@@ -41,7 +41,7 @@ def _fetch(celery, job_id: str) -> JobStatus:
     return JobStatus(job_id=job_id, status=status)
 
 
-async def _submit(request: Request, q: GrnaQuery) -> JobAccepted:
+async def _submit(request: Request, q: GrnaQuery, _retries: int = 1) -> JobAccepted:
     rds, celery = request.app.state.redis, request.app.state.celery
     job_id = _job_id(q)
     url = str(request.url_for("get_job", job_id=job_id))
@@ -49,16 +49,26 @@ async def _submit(request: Request, q: GrnaQuery) -> JobAccepted:
     # Atomic claim: only the first caller publishes; everyone else just gets the same job id.
     claimed = await rds.set(f"job:{job_id}", "1", nx=True, ex=settings.job_ttl_s)
     if claimed:
-        await run_in_threadpool(
-            celery.send_task, settings.task_name, args=[q.query, q.max_mismatch],
-            task_id=job_id, queue=settings.queue,
-        )
+        try:
+            await run_in_threadpool(
+                celery.send_task, settings.task_name, args=[q.query, q.max_mismatch],
+                task_id=job_id, queue=settings.queue,
+            )
+        except Exception:
+            # The claim only means something if a task was actually published.
+            # Left behind, it tells every later submission of this guide that
+            # the job is already queued, and nothing is ever going to run it:
+            # the job reads QUEUED until the 24-hour TTL expires.
+            await rds.delete(f"job:{job_id}")
+            raise HTTPException(503, "could not queue the search; please retry")
         return JobAccepted(job_id=job_id, status="QUEUED", status_url=url)
 
     st = await run_in_threadpool(_fetch, celery, job_id)
-    if st.status == "FAILED":  # allow resubmission of failed jobs
+    if st.status == "FAILED" and _retries > 0:  # allow resubmission of failed jobs
         await rds.delete(f"job:{job_id}")
-        return await _submit(request, q)
+        # Bounded: two callers can both see FAILED and both clear the claim, and
+        # an unbounded retry would let them chase each other.
+        return await _submit(request, q, _retries - 1)
     return JobAccepted(job_id=job_id, status=st.status, cached=st.status == "DONE", status_url=url)
 
 

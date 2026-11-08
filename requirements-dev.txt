@@ -1,0 +1,24 @@
+# Test-only dependencies, deliberately separate from requirements.txt: these
+# never enter an image, so nothing here can affect what runs in production.
+#
+#   python3 -m venv .venv-test
+#   .venv-test/bin/pip install -r requirements-dev.txt
+#   .venv-test/bin/pytest tests/ -q
+#
+# This file is installed on its own, NOT alongside requirements.txt.  The
+# runtime file pins onnxruntime and numpy for the worker's Python 3.11 image,
+# and those pins have no wheels on a newer host interpreter.  The API tests
+# need neither: fakeredis and a Celery stub stand in for Redis and the broker,
+# so the suite needs nothing running.
+#
+# The four pins below mirror requirements.txt so the tests exercise the same
+# library versions the API actually runs; keep them in step when that file
+# changes.
+fastapi==0.162.0
+celery==5.4.0
+kombu==5.5.4
+redis==5.0.8
+
+pytest==9.1.1
+httpx==0.28.1
+fakeredis==2.40.0
