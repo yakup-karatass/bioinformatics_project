@@ -63,6 +63,8 @@
     font-size: 11px; background: #fff3cd; color: var(--warn);
     border: 1px solid #f0d58c; margin-right: 4px;
   }
+  th.sortable { cursor: pointer; user-select: none; white-space: nowrap; }
+  th.sortable:hover { color: var(--accent); }
   .scroll { max-height: 420px; overflow: auto; }
   #igv { border: 1px solid var(--line); border-radius: 8px; min-height: 40px; }
   .hidden { display: none; }
@@ -94,7 +96,16 @@
     <h2>2. Candidate guides <span class="note" id="candCount"></span></h2>
     <p class="note">Click a row to mark its cut site in the browser and scan it for
       off-targets. The score is a rule-based filter, not a trained efficiency
-      model.</p>
+      model: it says nothing about where else in the genome a guide binds.</p>
+    <div style="display:flex;gap:8px;align-items:center;margin:12px 0 10px">
+      <button id="batchBtn">Scan top</button>
+      <select id="batchN">
+        <option value="10" selected>10</option>
+        <option value="25">25</option>
+        <option value="50">50</option>
+      </select>
+      <span class="note" id="batchProgress"></span>
+    </div>
     <div class="scroll"><table id="candidates"></table></div>
   </section>
 
@@ -148,6 +159,10 @@ let selected = null;
 let pollTimer = null;
 let lastResult = null;      // kept so the CSV button can re-serialise it
 let lastCandidate = null;
+let scans = new Map();      // spacer -> scan summary, once a batch has run
+let batchRunning = false;
+let sortKey = null;         // null = the order the API returned
+let sortDir = -1;           // -1 descending, 1 ascending
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) =>
@@ -194,6 +209,10 @@ async function findGuides() {
   $("designBtn").disabled = true;
   $("designMsg").textContent = "Querying Ensembl…";
   $("designMsg").className = "note";
+  // Scans belong to the gene they were run for.
+  scans.clear();
+  sortKey = null;
+  $("batchProgress").textContent = "";
 
   try {
     const response = await fetch(`${API}/design`, {
@@ -234,16 +253,108 @@ function renderGeneInfo(data) {
     </span>`;
 }
 
+// The three scorers disagree, and which guide looks safest depends on which
+// one is trusted: a site CFD calls tolerable the model may call efficiently
+// cut.  Ranking by one number hides that, so every column can be sorted.
+
+const SORT_VALUES = {
+  spacer: (c) => c.spacer,
+  pam: (c) => c.pam,
+  strand: (c) => c.strand,
+  cut_site: (c) => c.cut_site,
+  gc: (c) => c.gc_content,
+  gene: (c) => c.gene_fraction,
+  score: (c) => c.rule_score,
+  specificity: (c) => scans.get(c.spacer)?.specificity ?? 0,
+  offTargets: (c) => scans.get(c.spacer)?.offTargets ?? 0,
+  // No off-targets means no worst case, which is the best possible value --
+  // distinct from a scan that failed, which is handled as unknown below.
+  worstCfd: (c) => scans.get(c.spacer)?.worstCfd ?? 0,
+  worstModel: (c) => scans.get(c.spacer)?.worstModel ?? 0,
+};
+
+const SCAN_COLUMNS = new Set(["specificity", "offTargets", "worstCfd", "worstModel"]);
+const TEXT_COLUMNS = new Set(["spacer", "pam", "strand"]);
+
+function sortCandidates() {
+  if (!sortKey) return;
+  const read = SORT_VALUES[sortKey];
+  const scanColumn = SCAN_COLUMNS.has(sortKey);
+  const known = (c) => {
+    if (!scanColumn) return true;
+    const scan = scans.get(c.spacer);
+    return Boolean(scan) && !scan.failed;
+  };
+
+  candidates.sort((a, b) => {
+    // A guide that was never scanned, or whose scan failed, has no value for
+    // this column.  It sinks to the bottom either way round rather than
+    // pretending to be the best or the worst.
+    if (known(a) !== known(b)) return known(a) ? -1 : 1;
+    if (!known(a)) return 0;
+
+    const left = read(a), right = read(b);
+    const order = TEXT_COLUMNS.has(sortKey)
+      ? String(left).localeCompare(String(right))
+      : (left < right ? -1 : left > right ? 1 : 0);
+    return sortDir * order;
+  });
+}
+
+function sortOn(key) {
+  if (sortKey === key) sortDir = -sortDir;
+  else { sortKey = key; sortDir = TEXT_COLUMNS.has(key) ? 1 : -1; }
+
+  // Keep the selected guide selected across a re-order.
+  const chosen = selected === null ? null : candidates[selected]?.spacer;
+  sortCandidates();
+  selected = chosen === null ? null
+    : candidates.findIndex((c) => c.spacer === chosen);
+  renderCandidates(candidates);
+  drawCandidateTrack();
+}
+
 function renderCandidates(rows) {
   $("candidatesBox").classList.remove("hidden");
+  $("batchBtn").disabled = false;
   $("candCount").textContent = `(top ${rows.length})`;
 
+  // The genome-wide columns only appear once something has been scanned;
+  // showing empty ones first would suggest the guides had been checked.
+  const scanned = rows.some((candidate) => scans.has(candidate.spacer));
+
+  const arrow = (key) => key === sortKey ? (sortDir === -1 ? " \u25BE" : " \u25B4") : "";
+  const column = (key, label) =>
+    `<th class="sortable" data-sort="${key}">${label}${arrow(key)}</th>`;
+
   const header = `<thead><tr>
-      <th>spacer</th><th>PAM</th><th>strand</th><th>cut site</th>
-      <th>GC</th><th>gene%</th><th>score</th><th>flags</th><th></th>
+      ${column("spacer", "spacer")}${column("pam", "PAM")}${column("strand", "strand")}
+      ${column("cut_site", "cut site")}${column("gc", "GC")}${column("gene", "gene%")}
+      ${column("score", "score")}${scanned ? `
+      ${column("specificity", "specificity")}${column("offTargets", "off-targets")}
+      ${column("worstCfd", "worst CFD")}${column("worstModel", "worst model")}` : ""}
+      <th>flags</th><th></th>
     </tr></thead>`;
 
-  const body = rows.map((candidate, index) => `
+  const body = rows.map((candidate, index) => {
+    const scan = scans.get(candidate.spacer);
+    // A failed scan must read as "not known", not as "nothing found": a zero
+    // in the off-target column would be the most dangerous thing on the page.
+    const unknown = `<td class="num">—</td><td class="num">—</td>
+                     <td class="num">—</td><td class="num">—</td>`;
+    const genomeColumns = !scanned ? "" : (!scan || scan.failed) ? unknown
+      : `<td class="num" style="color:${scoreColour((scan.specificity ?? 0) / 100)}">
+           ${scan.specificity === null ? "—" : scan.specificity.toFixed(1)}</td>
+         <td class="num">${scan.offTargets}</td>
+         <td class="num">${scan.offTargets ? scan.worstCfd.toFixed(3) : "—"}</td>
+         <td class="num">${scan.worstModel === null ? "—" : scan.worstModel.toFixed(3)}</td>`;
+
+    // Everything the scan learned that the rule-based filter could not know.
+    const flags = candidate.warnings.slice();
+    if (scan && scan.duplicates > 1) flags.push(`${scan.duplicates} perfect matches`);
+    if (scan && scan.failed) flags.push("scan failed");
+
+    return `
     <tr class="pick" data-i="${index}">
       <td class="mono">${esc(candidate.spacer)}</td>
       <td class="mono">${esc(candidate.pam)}</td>
@@ -253,18 +364,38 @@ function renderCandidates(rows) {
       <td class="num">${(candidate.gene_fraction * 100).toFixed(0)}%</td>
       <td class="num" style="color:${scoreColour(candidate.rule_score)}">
         ${candidate.rule_score.toFixed(2)}</td>
-      <td>${candidate.warnings.map((w) => `<span class="tag">${esc(w)}</span>`).join("")}</td>
+      ${genomeColumns}
+      <td>${flags.map((w) => `<span class="tag">${esc(w)}</span>`).join("")}</td>
       <td><button class="ghost" data-run="${index}">Scan</button></td>
-    </tr>`).join("");
+    </tr>`;
+  }).join("");
 
   const table = $("candidates");
   table.innerHTML = header + "<tbody>" + body + "</tbody>";
+
+  // Re-applied here rather than only in select(), so the highlight survives a
+  // re-sort: the rows are rebuilt, but the chosen guide has not changed.
+  if (selected !== null && selected >= 0) {
+    table.querySelectorAll("tr.pick").forEach((row) =>
+      row.classList.toggle("on", Number(row.dataset.i) === selected));
+  }
+
+  table.querySelectorAll("th.sortable").forEach((cell) => {
+    cell.addEventListener("click", () => sortOn(cell.dataset.sort));
+  });
 
   table.querySelectorAll("tr.pick").forEach((row) => {
     row.addEventListener("click", (event) => {
       const index = Number(row.dataset.i);
       select(index);
-      if (event.target.dataset.run !== undefined) scanOffTargets(index);
+      const scan = scans.get(candidates[index].spacer);
+      if (scan && scan.result) {
+        // Already scanned in a batch: show it rather than asking again.
+        $("offBox").classList.remove("hidden");
+        renderOffTargets(scan.result, candidates[index]);
+      } else if (event.target.dataset.run !== undefined) {
+        scanOffTargets(index);
+      }
     });
   });
 }
@@ -381,6 +512,113 @@ async function scanOffTargets(index) {
     poll(job.job_id, candidate);
   } catch (error) {
     $("offSummary").innerHTML = `<span class="err">${esc(error.message || error)}</span>`;
+  }
+}
+
+// ------------------------------------------------------- batch scanning
+
+// The rule-based score ranks guides on sequence alone.  What actually decides
+// whether a guide is usable is where else in the genome it binds, and that is
+// only knowable after a scan.  Scanning the whole shortlist at once, then
+// re-ranking by measured specificity, is the question the tool exists to
+// answer: "which guide for this gene is safest?"
+
+const BATCH_POLL_MS = 1500;
+const BATCH_DEADLINE_MS = 10 * 60 * 1000;
+
+function awaitJob(jobId) {
+  const deadline = Date.now() + BATCH_DEADLINE_MS;
+  return new Promise((resolve) => {
+    const tick = async () => {
+      if (Date.now() > deadline) {
+        resolve({ ok: false, error: "timed out" });
+        return;
+      }
+      let status;
+      try {
+        status = await readJson(await fetch(`${API}/jobs/${jobId}`));
+      } catch (error) {
+        setTimeout(tick, BATCH_POLL_MS);   // transient; try again
+        return;
+      }
+      if (status.status === "DONE") resolve({ ok: true, result: status.result });
+      else if (status.status === "FAILED") resolve({ ok: false, error: status.error });
+      else setTimeout(tick, BATCH_POLL_MS);
+    };
+    tick();
+  });
+}
+
+function summariseScan(result) {
+  const hits = result.hits || [];
+  const offTargets = hits.filter((hit) => hit.mismatches > 0);
+  const modelled = offTargets.filter((hit) => hit.model_score !== undefined);
+  return {
+    specificity: result.scoring?.mit_guide_specificity ?? null,
+    offTargets: offTargets.length,
+    // More than one exact match means the guide cuts somewhere else as
+    // cleanly as it cuts the target.  No score expresses that; it is a
+    // disqualification.
+    duplicates: hits.length - offTargets.length,
+    worstCfd: offTargets.length ? Math.max(...offTargets.map((h) => h.cfd_score ?? 0)) : 0,
+    worstModel: modelled.length ? Math.max(...modelled.map((h) => h.model_score)) : null,
+    failed: false,
+    result,
+  };
+}
+
+async function scanBatch() {
+  if (batchRunning || !candidates.length) return;
+  const wanted = Math.min(Number($("batchN").value), candidates.length);
+  const shortlist = candidates.slice(0, wanted);
+
+  batchRunning = true;
+  $("batchBtn").disabled = true;
+  $("batchProgress").textContent = `submitting ${wanted} guides…`;
+
+  try {
+    const response = await fetch(`${API}/search/batch`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        queries: shortlist.map((c) => ({ query: c.spacer, max_mismatch: 4 })),
+      }),
+    });
+    const jobs = await readJson(response);
+
+    let finished = 0;
+    const started = Date.now();
+    const report = () => {
+      const seconds = ((Date.now() - started) / 1000).toFixed(0);
+      $("batchProgress").textContent = `${finished} / ${wanted} scanned · ${seconds}s`;
+    };
+    report();
+
+    await Promise.all(jobs.map(async (job, i) => {
+      const outcome = await awaitJob(job.job_id);
+      scans.set(shortlist[i].spacer, outcome.ok
+        ? summariseScan(outcome.result)
+        : { specificity: null, offTargets: 0, duplicates: 0, worstCfd: 0,
+            worstModel: null, failed: true, result: null });
+      finished += 1;
+      report();
+    }));
+
+    // Re-rank by what was measured rather than by the sequence rule.
+    sortKey = null;           // so sortOn() does not read this as a toggle
+    sortOn("specificity");
+
+    const failures = [...scans.values()].filter((scan) => scan.failed).length;
+    $("batchProgress").innerHTML =
+      `${wanted} scanned, ranked by MIT specificity` +
+      (failures ? ` · <span class="err">${failures} failed</span>` : "") +
+      " · click any column to re-rank";
+  } catch (error) {
+    $("batchProgress").innerHTML =
+      `<span class="err">${esc(error.message || error)}</span>`;
+  } finally {
+    batchRunning = false;
+    $("batchBtn").disabled = false;
   }
 }
 
@@ -670,6 +908,7 @@ function renderOffTargets(result, candidate) {
 // ---------------------------------------------------------------- wiring
 
 $("designBtn").addEventListener("click", findGuides);
+$("batchBtn").addEventListener("click", scanBatch);
 $("csvBtn").addEventListener("click", downloadCsv);
 $("gene").addEventListener("keydown", (event) => {
   if (event.key === "Enter") findGuides();
