@@ -16,13 +16,24 @@ advice.
 
 ## Current project status
 
-Yakup's engine, API orchestration, Docker workflow, MIT scoring, and toy
-end-to-end validation are complete. Read these documents before making changes:
+Both halves of the project are in place. Yakup's engine, API orchestration,
+Docker workflow, MIT scoring and toy validation; Büşra's CFD scoring, trained
+model, gene-to-guides design endpoint and web interface. The tool now takes a
+gene symbol and returns candidate guides ranked by a genome scan.
 
-- [Current project report](CURRENT_PROJECT_REPORT.md): architecture, latest
-  validation result, score interpretation, and limits.
-- [Büşra handover](HANDOVER_BUSRA.md): completed work, result contract, and
-  suggested next sprint tasks.
+Read these documents before making changes:
+
+- [Current project report 2](CURRENT_PROJECT_REPORT2.md): the current state of
+  the whole project, what each component does, and what is verified.
+- [Scoring and machine learning report](ML_PIPELINE_REPORT.md): CFD
+  verification, the model, chromatin accessibility, and what the evaluation
+  does and does not establish.
+- [Yakup handover](HANDOVER_YAKUP.md): what changed in the backend, the
+  updated result contract, and open work.
+- [Current project report](CURRENT_PROJECT_REPORT.md) and
+  [Büşra handover](HANDOVER_BUSRA.md): the state at the first handover. Still
+  accurate about the engine and the operational details; superseded on
+  scoring.
 - [Project summary](PROJECT_SUMMARY.md): detailed design decisions and native
   engine background.
 
@@ -321,11 +332,74 @@ commands shown above after the worker has restarted.
 | `target` | 20-nt candidate in guide 5'->3' orientation. |
 | `pam` | PAM in guide orientation; accepted sites are NGG-compatible. |
 | `mismatches` | Hamming distance from query guide, 0--4. |
+| `alignment` | A pipe character per matching base, `X` per mismatch, in guide orientation. |
 | `mit_score` | MIT/Hsu predicted relative single-site cleavage activity, 0--100; higher means greater predicted risk. |
+| `cfd_score` | CFD (Doench et al. 2016), 0--1. Weights each mismatch by the RNA:DNA pair as well as its position. |
+| `model_score` | CNN-BiLSTM trained on CRISPR-Bulge, 0--1. Absent when the model did not load. |
+| `attention` | 20 weights, one per spacer position, showing what the model used for this site. Absent with `model_score`. |
 | `mit_guide_specificity` | Aggregate 0--100 guide specificity; higher means more specific. |
 
-CFD scoring is not implemented yet. It needs a reviewed mismatch/PAM lookup
-table and is a planned task for Büşra.
+The response also carries `scoring.models` (which scorers ran),
+`scoring.scoring_version`, `scoring.cfd_table_version` and
+`scoring.model_available`. The third scorer is labelled `(this project)`
+because MIT and CFD are published, independently validated methods and it is
+not.
+
+All three rank off-target risk and none is a clinical safety verdict. On the
+GUIDE-seq test set CFD and the model each beat MIT on AUROC; the two cannot be
+told apart from each other. The intervals are in
+[ML_PIPELINE_REPORT.md](ML_PIPELINE_REPORT.md).
+
+## Design guides for a gene
+
+Searching requires a 20-nt guide, which assumes one has already been chosen.
+`POST /api/v1/grna/design` starts from a gene symbol instead:
+
+```bash
+curl -s -X POST http://localhost:8000/api/v1/grna/design \
+  -H "Content-Type: application/json" \
+  -d '{"gene":"HBB"}'
+```
+
+It resolves the symbol through Ensembl, takes the MANE Select transcript, and
+returns every NGG-PAM 20-mer in its exons with GC content, position along the
+transcript, a rule-based filter score and warnings. HBB returns 121
+candidates.
+
+The rule-based score is a sequence filter, not an efficiency model, and says
+nothing about where else in the genome a guide binds. That is what the scan
+is for.
+
+If Ensembl cannot be reached, the same lookup is done through UCSC and the
+response field `source` says which service answered. To exercise that path
+directly:
+
+```bash
+python3 api/app/guide_design.py HBB --source UCSC --limit 5
+python3 api/app/guide_design.py HBB --source Ensembl --limit 5
+```
+
+Both print the same locus and the same candidates.
+
+## Web interface
+
+With the stack running, open:
+
+```text
+http://localhost:8000
+```
+
+One page, served by the API itself: enter a gene, review the candidates, click
+one to mark its cut site in an IGV.js browser and scan it for off-targets.
+`Scan top N` scans the shortlist through the batch endpoint and re-ranks the
+table by measured MIT specificity, adding off-target count, worst CFD and
+worst model score per guide. Every column sorts, the off-target table exports
+as CSV, and two panels show where a guide's matches fall across the
+chromosomes and which spacer positions the model weighted.
+
+The page is mounted into the API container, so editing
+`api/app/static/index.html` needs only a page refresh. It is also copied into
+the image, so a built image is self-contained.
 
 ## Stop or reset services
 
@@ -348,14 +422,37 @@ results, run the following command. You must rebuild the index afterward:
 docker compose down -v
 ```
 
-## Development checklist for Büşra
+## Run the tests
+
+47 tests: the scoring formulas, and the full job lifecycle of the async
+router. They need no Redis and no broker -- `fakeredis` and a recording Celery
+stub stand in -- and finish in about a quarter of a second.
+
+```bash
+python3 -m venv .venv-test
+.venv-test/bin/pip install -r requirements-dev.txt
+.venv-test/bin/pytest tests/ -q
+```
+
+Install `requirements-dev.txt` **on its own**, not together with
+`requirements.txt`. The runtime file pins `onnxruntime` and `numpy` for the
+worker's Python 3.11 image, and those pins have no wheels on a newer host
+interpreter. The tests need neither.
+
+## Development checklist
 
 Before starting a new feature:
 
-1. Read [HANDOVER_BUSRA.md](HANDOVER_BUSRA.md) and
-   [CURRENT_PROJECT_REPORT.md](CURRENT_PROJECT_REPORT.md).
-2. Run the native test suite after changing engine or scoring code.
-3. Rebuild affected Docker images after changing code or dependencies.
-4. Confirm a toy API job reaches `DONE` before moving to chr22.
-5. Keep large FASTA files, built indexes, local environments, and secrets out
+1. Read [CURRENT_PROJECT_REPORT2.md](CURRENT_PROJECT_REPORT2.md) and the
+   handover for the half of the project you are touching.
+2. Run `.venv-test/bin/pytest tests/ -q`; it needs nothing started.
+3. Run the native test suite after changing engine or scoring code.
+4. Rebuild affected Docker images after changing code or dependencies.
+   Editing the page alone needs no rebuild.
+5. Confirm a toy API job reaches `DONE` before moving to chr22. Flush Redis
+   when switching indexes: job IDs are derived from the guide and mismatch
+   limit only, so a cached result from the other index is returned otherwise.
+6. After retraining, re-export the model with `ml/export_onnx.py` and rebuild
+   the worker.
+7. Keep large FASTA files, built indexes, local environments, and secrets out
    of Git; `.gitignore` and `.dockerignore` already enforce this.

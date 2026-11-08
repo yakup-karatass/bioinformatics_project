@@ -1,5 +1,13 @@
 # Handover for Büşra
 
+> **Completed.** Items 1 to 3 of "Recommended next work" are done: CFD
+> scoring from a versioned table, API tests covering duplicate submission,
+> failed-job retry, status mapping and SSE, and the Docker acceptance run.
+> Item 4, persistent job storage, is still open and is carried into
+> `HANDOVER_YAKUP.md`. Everything else here still applies: the environment
+> notes, the operational details, the safe-change checklist. The result
+> contract has gained fields, which `HANDOVER_YAKUP.md` lists.
+
 ## Current state
 
 Yakup's backend/scoring portion is complete in this branch:

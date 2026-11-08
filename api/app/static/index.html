@@ -250,7 +250,12 @@ function renderGeneInfo(data) {
       (${esc(data.gene_strand)} strand) · ${esc(data.assembly)} ·
       scanned: ${esc(data.scanned)} ·
       candidates: ${data.n_candidates.toLocaleString("en-US")}
-    </span>`;
+    </span>${data.source && data.source !== "Ensembl" ? `
+    <div class="note" style="margin-top:6px">
+      Ensembl did not respond; this gene was resolved from
+      ${esc(data.source)} instead. Same reference assembly, different
+      annotation release, so exon boundaries may differ slightly.
+    </div>` : ""}`;
 }
 
 // The three scorers disagree, and which guide looks safest depends on which

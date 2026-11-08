@@ -1,11 +1,11 @@
 # Scoring and Machine Learning Report
 
-## Status: CFD scoring in production, model and epigenetic analysis complete
+## Status: CFD and the model in production, evaluated with confidence intervals
 
-The scoring layer now returns CFD alongside MIT for every hit. On top of that,
-a training pipeline, a CNN-BiLSTM model with attention, and a chromatin
-accessibility analysis have been built and evaluated against published
-baselines.
+The scoring layer returns MIT, CFD and a trained CNN-BiLSTM score for every
+hit, all three served from the worker. A training pipeline, a chromatin
+accessibility analysis, and a resampling study of how far the three scorers
+can be told apart have been built and evaluated against published baselines.
 
 ```text
 CRISPR-Bulge CSVs -> reachable-subset filter -> 20x16 encoding -> CNN-BiLSTM
@@ -124,9 +124,10 @@ Accuracy is deliberately not reported: at 6.6% positives, a model that answers
 | CFD (Doench et al. 2016) | **0.4331** | 0.8709 |
 | CNN-BiLSTM + attention | 0.4310 | **0.9013** |
 
-The model ties CFD on AUPRC (-0.0021, within noise) and leads on AUROC
-(+0.0304). The two metrics disagree because AUROC counts all pairs while AUPRC
-weights the top of the ranking, which is the part that matters for guide
+These point estimates put CFD marginally ahead on AUPRC and the model ahead
+on AUROC. **Neither ordering survives a confidence interval**; section 5 gives
+the resampling. The two metrics differ because AUROC counts all pairs while
+AUPRC weights the top of the ranking, which is the part that matters for guide
 selection.
 
 ### Attention recovers the seed region
@@ -214,33 +215,158 @@ The honest reading: the gain comes from giving the combiner more flexibility,
 not from the chromatin mechanism. Likely the few high-risk two-mismatch sites,
 which sit at the top of the ranking where AUPRC is most sensitive, drive it.
 
-## 5. Summary of what can be claimed
+## 5. How far can the three scorers be told apart? (`ml/compare_scorers.py`)
 
-1. CFD is implemented correctly and verified against the reference.
-2. A sequence-only neural network matches CFD on AUPRC and exceeds it on
-   AUROC, trained on 27k rows in 38 seconds.
+The AUPRC figures above differ by 0.002 between CFD and the model. Reported
+on their own they invite the reader to believe an ordering the data does not
+support, so they were resampled.
+
+**The resampling unit is the guide, never the row.** The 12,971 test sites
+belong to 58 guides, and sites under one guide are not independent
+observations: they share a spacer, and a promiscuous guide contributes many
+correlated positives. Resampling rows would treat 12,971 dependent sites as
+independent and produce intervals several times too narrow. 2,000 draws.
+
+### Neither metric separates the model from CFD
+
+| Scorer | AUPRC | 95% CI | AUROC | 95% CI |
+| --- | ---: | --- | ---: | --- |
+| Mismatch count | 0.2707 | [0.2414, 0.3120] | 0.7087 | [0.6869, 0.7475] |
+| MIT | 0.3735 | [0.3375, 0.4390] | 0.8081 | [0.7855, 0.8575] |
+| CFD | 0.4331 | [0.3717, 0.4965] | 0.8709 | [0.8499, 0.8888] |
+| CNN-BiLSTM | 0.4310 | [0.3207, 0.5784] | 0.9013 | [0.8728, 0.9273] |
+
+Paired differences, positive favouring the first scorer:
+
+| Comparison | Metric | Difference | 95% CI | p |
+| --- | --- | ---: | --- | ---: |
+| model - CFD | AUPRC | +0.0138 | [-0.1259, +0.1420] | 0.954 |
+| model - MIT | AUPRC | +0.0688 | [-0.0720, +0.1932] | 0.409 |
+| CFD - MIT | AUPRC | +0.0549 | [-0.0392, +0.1180] | 0.215 |
+| model - CFD | AUROC | +0.0310 | [-0.0011, +0.0613] | 0.066 |
+| **model - MIT** | AUROC | **+0.0899** | **[+0.0487, +0.1198]** | **< 0.001** |
+| **CFD - MIT** | AUROC | **+0.0589** | **[+0.0087, +0.0874]** | **0.023** |
+
+What can be claimed: **both CFD and the model beat MIT on AUROC**, and that
+holds up. What cannot: any ordering between CFD and the model, on either
+metric. The AUROC difference between them comes closest (p = 0.066) and still
+includes zero.
+
+No AUPRC comparison reaches significance at all, including CFD against MIT,
+whose point estimates differ by 0.055. AUPRC on 851 positives spread over 58
+guides is simply not a precise measurement here.
+
+Two details worth recording:
+
+- The model - CFD AUPRC difference is +0.0138 on average across resamples
+  while the full-sample estimate is -0.0021. A difference that changes sign
+  between the sample and its resamples is not a difference.
+- The model's AUPRC interval is the widest of the four, [0.3207, 0.5784]
+  against CFD's [0.3717, 0.4965]. It reaches the same central value less
+  reliably: its performance depends more on which guides it is asked about.
+  For a tool meant to be trusted on an arbitrary guide, that is a real cost
+  and it is invisible in the point estimate.
+
+### Agreement when ranking guides
+
+Choosing a guide, not scoring a site, is the decision the tool supports. Each
+guide was reduced to the three measures the interface shows -- MIT guide
+specificity, worst CFD across its off-target sites, worst model score -- and
+the resulting risk orderings compared across all 58 guides.
+
+| Pair | Spearman rho | 95% CI |
+| --- | ---: | --- |
+| MIT vs CFD | +0.652 | [+0.434, +0.797] |
+| MIT vs model | +0.536 | [+0.321, +0.691] |
+| CFD vs model | +0.520 | [+0.297, +0.701] |
+
+Moderate agreement, and every interval excludes zero. This **corrects** the
+ten-guide HBB illustration in `CURRENT_PROJECT_REPORT2.md`, which gave 0.33 to
+0.55 and suggested the three scorers largely disagree. They agree more than
+that; ten guides from one gene was too small a sample to say.
+
+They still diverge at the extremes, which is where a user actually looks:
+
+| Riskiest k | Agreed by all three | Distinct guides named (of 3k picks) |
+| ---: | ---: | --- |
+| 3 | 1 | 7 of 9 |
+| 5 | 1 | 11 of 15 |
+| 10 | 3 | 21 of 30 |
+
+Moderate rank correlation with disagreement at the top is exactly the regime
+in which showing one number would mislead, and it is why every column in the
+interface sorts.
+
+### Do the rankings track what was measured?
+
+Agreement between scorers says nothing about whether any of them is right.
+Each guide-level risk measure was correlated with what GUIDE-seq actually
+found for that guide: the number of validated off-target sites, and the total
+read burden.
+
+| Risk measure | vs positives | 95% CI | vs log reads | 95% CI |
+| --- | ---: | --- | ---: | --- |
+| MIT specificity | +0.622 | [+0.448, +0.751] | +0.607 | [+0.409, +0.751] |
+| Worst CFD | +0.564 | [+0.352, +0.734] | +0.547 | [+0.324, +0.713] |
+| Worst model | +0.666 | [+0.483, +0.799] | +0.653 | [+0.467, +0.792] |
+
+All three track the measured burden, strongly and significantly. This is the
+first direct evidence that ranking guides the way the interface ranks them
+corresponds to something real, rather than only to a published formula.
+
+The model has the highest correlation, and that should not be read as the
+model winning. The intervals overlap almost entirely, so the ordering is not
+established. More importantly the comparison is **biased in the model's
+favour**: all 58 of these guides appear in its CHANGE-seq training data,
+under a different assay. MIT and CFD had no opportunity to learn anything
+about them. A fair comparison needs guides the model has never seen.
+
+### Scope
+
+These sites are the reachable CRISPR-Bulge candidates for each guide, not the
+output of a genome-wide scan, so the guide-level aggregates approximate rather
+than reproduce what the interface computes after a batch scan. 58 guides, one
+assay, one cell type. The correlations are associations, not a validation of
+guide selection in general.
+
+## 6. Summary of what can be claimed
+
+1. CFD is implemented correctly and verified against the reference on 50,000
+   random triples.
+2. A sequence-only neural network, trained on 27k rows in 38 seconds, reaches
+   the same discrimination as CFD. Both beat MIT on AUROC with intervals that
+   exclude zero. **Neither beats the other**, on either metric, once guides
+   are resampled -- and the model's AUPRC is the less stable of the two.
 3. Its attention recovers the seed region unsupervised, correlating with
    experimentally measured weights at r = 0.892, with a clean permutation
    control.
-4. Chromatin accessibility is associated with cellular off-target activity
+4. Ranking guides by any of the three measures correlates with the off-target
+   burden GUIDE-seq actually measured (rho 0.55 to 0.67, all significant).
+   The three agree with each other moderately (rho 0.52 to 0.65) but pick
+   different guides at the risky extreme.
+5. Chromatin accessibility is associated with cellular off-target activity
    (p = 3.1e-09) with an in-vitro null control, and the association is
    confined to weak-binding sites as the literature predicts.
-5. That association does **not** translate into better ranking under the
+6. That association does **not** translate into better ranking under the
    combination methods tested.
 
-## 6. Limitations
+## 7. Limitations
 
 - The engine reaches only 7.9% of CHANGE-seq positives and 56.0% of GUIDE-seq
   positives. Bulge and non-NGG PAM support would raise this ceiling; neither
   is implemented.
-- Test guides all appear in training (different assay, same guides).
+- Test guides all appear in training (different assay, same guides). This
+  biases every model-versus-baseline comparison in the model's favour,
+  including the correlation with measured burden in section 5.
+- No comparison between CFD and the model is statistically established. Only
+  their advantage over MIT on AUROC is.
 - Model probabilities are uncalibrated for the test prevalence.
 - The accessibility tracks match the cell lineage but not the donors or the
   exact activation protocol of the CRISPR experiments.
 - Accessibility was read at a single window size (+/- 250 bp); no sensitivity
   analysis was run.
 
-## 7. Reproducing
+## 8. Reproducing
 
 ```bash
 # dependencies (venv, CPU-only torch)
@@ -263,17 +389,20 @@ python3 ml/prepare_data.py ~/crispr_data        # -> ml/data/*.npz
 ~/mlenv/bin/python ml/encode_setup.py --search
 ~/mlenv/bin/python ml/encode_setup.py --download ENCFF093FUQ
 ~/mlenv/bin/python ml/add_accessibility.py ml/encode/ENCFF093FUQ.bigWig
+~/mlenv/bin/python ml/compare_scorers.py          # intervals and agreement
+~/mlenv/bin/python ml/export_onnx.py              # -> worker/offtarget.onnx
 ```
 
 `ml/data/` and `ml/encode/` are not in Git: the npz files are regenerable and
 the bigWig tracks are ~1 GB each.
 
-## 8. Next steps
+## 9. Next steps
 
-- Web interface (React + IGV.js) showing cut sites and risk profiles on the
-  chromosome.
-- Bootstrap confidence intervals on the AUPRC differences, which are small
-  enough that significance is not established.
 - A stricter evaluation excluding the guides shared between train and test.
+  This is now the most valuable open item: it is what would make the
+  model-versus-baseline comparison fair, and section 5 cannot be read as a
+  fair comparison until it is done.
+- More test guides. Every interval in section 5 is wide because there are 58
+  of them; no amount of care in the analysis fixes that.
 - Optionally, feeding CFD to the network as an input feature rather than
   treating it only as a baseline.

@@ -29,12 +29,21 @@ import os
 import re
 import sys
 import time
+import html
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
 ENSEMBL = "https://rest.ensembl.org"
+# Ensembl returned 503 twice during development, and a gene that cannot be
+# resolved stops the tool before it starts.  UCSC serves the same reference
+# from different infrastructure, so an outage at one is unlikely to be an
+# outage at both.
+UCSC = "https://api.genome.ucsc.edu"
+UCSC_GENOME = "hg38"
+UCSC_TRACK = "ncbiRefSeqSelect"
 SPACER_LENGTH = 20
 PAM_LENGTH = 3
 # Ensembl refuses very large sequence requests; genes above this are fetched
@@ -105,10 +114,20 @@ def _request(path: str, body: dict | None = None, attempts: int = 3):
     attempt makes the tool look broken when it is not.  A 400 means the symbol
     is wrong, so it is not retried.
     """
+    return _http_json("Ensembl", f"{ENSEMBL}{path}", path, body, attempts)
+
+
+def _ucsc_request(path: str, attempts: int = 3):
+    """One UCSC call, cached and retried the same way."""
+    return _http_json("UCSC", f"{UCSC}{path}", f"ucsc:{path}", None, attempts)
+
+
+def _http_json(label: str, url: str, cache_path: str,
+               body: dict | None, attempts: int):
     # Reference sequence does not change between releases, so a successful
     # answer is cached indefinitely.  This also means a demo keeps working
     # through an Ensembl outage, as long as the gene was fetched once before.
-    cached = _cache_key(path, body)
+    cached = _cache_key(cache_path, body)
     if cached.is_file():
         try:
             return json.loads(cached.read_text())
@@ -122,7 +141,7 @@ def _request(path: str, body: dict | None = None, attempts: int = 3):
 
     last = ""
     for attempt in range(attempts):
-        request = urllib.request.Request(f"{ENSEMBL}{path}", data=data, headers=headers)
+        request = urllib.request.Request(url, data=data, headers=headers)
         try:
             with urllib.request.urlopen(request, timeout=60) as response:
                 payload = json.loads(response.read().decode())
@@ -135,13 +154,13 @@ def _request(path: str, body: dict | None = None, attempts: int = 3):
         except urllib.error.HTTPError as error:
             detail = _short_reason(error)
             if error.code < 500:
-                raise RuntimeError(f"Ensembl {error.code}: {detail}") from error
+                raise RuntimeError(f"{label} {error.code}: {detail}") from error
             last = f"{error.code} {detail}"
         except (urllib.error.URLError, TimeoutError) as error:
             last = str(getattr(error, "reason", error))
         if attempt < attempts - 1:
             time.sleep(2 ** attempt)
-    raise RuntimeError(f"Ensembl did not respond after {attempts} attempts ({last})")
+    raise RuntimeError(f"{label} did not respond after {attempts} attempts ({last})")
 
 
 def lookup_gene(symbol: str, species: str = "homo_sapiens") -> dict:
@@ -151,6 +170,153 @@ def lookup_gene(symbol: str, species: str = "homo_sapiens") -> dict:
         if field not in gene:
             raise RuntimeError(f"Ensembl response is missing the field {field!r}")
     return gene
+
+
+# --------------------------------------------------------------- UCSC fallback
+
+# UCSC and Ensembl disagree about coordinates, and getting that wrong would
+# shift every guide by one base without failing anything -- the worst kind of
+# error, because the output still looks right.  The conversions are therefore
+# done once, here, and the rest of the module only ever sees Ensembl's
+# convention: 1-based, inclusive on both ends.
+#
+#   UCSC track records: txStart/exonStarts are 0-based, txEnd/exonEnds are
+#                       1-based, i.e. half-open  -> start + 1 gives Ensembl's
+#   UCSC /getData/sequence: start 0-based, end 1-based (half-open)
+#   UCSC position strings ("chr11:5225464-5227071"): already 1-based inclusive
+
+def _ucsc_chrom(chrom: str) -> str:
+    """UCSC names contigs chr11; Ensembl names them 11."""
+    return chrom if chrom.lower().startswith("chr") else f"chr{chrom}"
+
+
+def _bare_chrom(chrom: str) -> str:
+    return chrom[3:] if chrom.lower().startswith("chr") else chrom
+
+
+def _ucsc_offsets(field: str) -> list[int]:
+    """UCSC serialises exon bounds as a comma-terminated string."""
+    return [int(value) for value in field.strip().strip(",").split(",") if value]
+
+
+def ucsc_lookup_gene(symbol: str) -> dict:
+    """Resolve a symbol through UCSC, shaped like an Ensembl gene record.
+
+    Two calls: a search to locate the gene, then the MANE Select transcript
+    over that span, which is the same transcript Ensembl's is_canonical flag
+    picks for the genes this tool targets.
+    """
+    wanted = symbol.strip().upper()
+    found = _ucsc_request(f"/search?search={urllib.parse.quote(wanted)};"
+                          f"genome={UCSC_GENOME}")
+
+    # One position per track that names this symbol.  MANE locates the
+    # transcript; HGNC gives the gene record, which is the span Ensembl's
+    # lookup returns, so taking it from here keeps the two sources reporting
+    # the same locus rather than transcript against gene.
+    positions: dict[str, str] = {}
+    for group in found.get("positionMatches") or []:
+        track_name = str(group.get("name", ""))
+        for match in group.get("matches") or []:
+            name = html.unescape(str(match.get("posName", "")))
+            if name.split(" ")[0].upper() == wanted:
+                positions.setdefault(track_name, str(match.get("position", "")))
+                break
+
+    position = (positions.get("mane") or positions.get("hgnc")
+                or next(iter(positions.values()), ""))
+    if not position:
+        raise RuntimeError(f"UCSC found no gene called {symbol!r}")
+
+    def parse(text: str) -> tuple[str, int, int]:
+        name, _, span = text.partition(":")
+        low, _, high = span.partition("-")
+        return name, int(low.replace(",", "")), int(high.replace(",", ""))
+
+    try:
+        chrom, search_start, search_end = parse(position)
+        gene_span = parse(positions["hgnc"])[1:] if positions.get("hgnc") else None
+    except ValueError as error:
+        raise RuntimeError(f"UCSC returned an unparsable position {position!r}") from error
+
+    track = _ucsc_request(
+        f"/getData/track?genome={UCSC_GENOME};track={UCSC_TRACK};chrom={chrom};"
+        f"start={max(0, search_start - 1)};end={search_end}")
+    records = track.get(UCSC_TRACK) or []
+    if isinstance(records, dict):           # UCSC groups by chrom for some tracks
+        records = records.get(chrom, [])
+    records = [r for r in records if str(r.get("name2", "")).upper() == wanted]
+    if not records:
+        raise RuntimeError(
+            f"UCSC has no {UCSC_TRACK} transcript for {symbol!r} at {position}")
+    # Longest, if a symbol somehow has more than one Select transcript.
+    record = max(records, key=lambda r: int(r["txEnd"]) - int(r["txStart"]))
+
+    starts = _ucsc_offsets(record.get("exonStarts", ""))
+    ends = _ucsc_offsets(record.get("exonEnds", ""))
+    if len(starts) != len(ends):
+        raise RuntimeError("UCSC returned mismatched exon bounds")
+
+    tx_start = int(record["txStart"]) + 1
+    tx_end = int(record["txEnd"])
+    # The gene record where HGNC gave one, the transcript otherwise.  Only the
+    # whole-locus scan and the displayed locus use this; exons drive the rest.
+    locus_start, locus_end = gene_span if gene_span else (tx_start, tx_end)
+    return {
+        "display_name": record.get("name2", symbol),
+        "id": record.get("name"),           # a RefSeq accession, not an Ensembl id
+        "assembly_name": "GRCh38",
+        "seq_region_name": _bare_chrom(chrom),
+        "start": min(locus_start, tx_start),
+        "end": max(locus_end, tx_end),
+        "strand": -1 if record.get("strand") == "-" else 1,
+        "Transcript": [{
+            "id": record.get("name"),
+            "is_canonical": 1,
+            "start": tx_start,
+            "end": tx_end,
+            "Exon": [{"start": s + 1, "end": e} for s, e in zip(starts, ends)],
+        }],
+    }
+
+
+def ucsc_fetch_sequences(chrom: str, windows: list[tuple[int, int]]
+                         ) -> dict[tuple[int, int], str]:
+    """Forward-strand sequence for 1-based inclusive spans, from UCSC.
+
+    UCSC has no batch endpoint, so a 27-exon gene would cost 27 round trips --
+    the problem the Ensembl path solves with a batched POST. Instead one span
+    covering every window is fetched and sliced locally, which is a single
+    call for any gene that fits MAX_SPAN. CFTR, the worst case here, is 428 kb.
+    """
+    if not windows:
+        return {}
+    for start, end in windows:
+        if end - start + 1 > MAX_SPAN:
+            raise RuntimeError(f"requested region is too large: {end - start + 1:,} bp")
+
+    name = _ucsc_chrom(chrom)
+    low = min(start for start, _ in windows)
+    high = max(end for _, end in windows)
+
+    if high - low + 1 <= MAX_SPAN:
+        payload = _ucsc_request(f"/getData/sequence?genome={UCSC_GENOME};chrom={name};"
+                                f"start={low - 1};end={high}")
+        whole = str(payload.get("dna", "")).upper()
+        if len(whole) != high - low + 1:
+            raise RuntimeError(
+                f"UCSC returned {len(whole):,} bases for a {high - low + 1:,} bp span")
+        return {(start, end): whole[start - low:end - low + 1] for start, end in windows}
+
+    out: dict[tuple[int, int], str] = {}
+    for start, end in windows:
+        payload = _ucsc_request(f"/getData/sequence?genome={UCSC_GENOME};chrom={name};"
+                                f"start={start - 1};end={end}")
+        sequence = str(payload.get("dna", "")).upper()
+        if len(sequence) != end - start + 1:
+            raise RuntimeError(f"UCSC returned no usable sequence for {name}:{start}-{end}")
+        out[(start, end)] = sequence
+    return out
 
 
 def canonical_transcript(gene: dict) -> dict | None:
@@ -297,10 +463,39 @@ def scan_window(sequence: str, chrom: str, window_start: int) -> list[Candidate]
     return found
 
 
+# Ordered by preference.  Ensembl is first because it is the project's
+# reference for everything else; UCSC exists so an outage at one does not
+# stop the tool.  Both are adapted to Ensembl's coordinate convention.
+SOURCES = (
+    ("Ensembl", lookup_gene, fetch_sequences),
+    ("UCSC", ucsc_lookup_gene, ucsc_fetch_sequences),
+)
+
+
+def resolve_gene(symbol: str, source: str | None = None):
+    """First source that answers, with the sequence fetcher that matches it.
+
+    The fetcher is carried along deliberately: mixing a lookup from one
+    service with sequence from the other would work today and break silently
+    the day their conventions diverge.
+    """
+    chosen = [s for s in SOURCES if source is None or s[0].lower() == source.lower()]
+    if not chosen:
+        raise RuntimeError(f"unknown source {source!r}")
+
+    failures = []
+    for name, lookup, fetcher in chosen:
+        try:
+            return name, lookup(symbol), fetcher
+        except RuntimeError as error:
+            failures.append(f"{name}: {error}")
+    raise RuntimeError("; ".join(failures))
+
+
 def design(symbol: str, limit: int = 20, whole_locus: bool = False,
-           padding: int = 30) -> dict:
+           padding: int = 30, source: str | None = None) -> dict:
     """Rank candidate guides for one gene."""
-    gene = lookup_gene(symbol)
+    source_used, gene, fetch = resolve_gene(symbol, source)
     chrom = str(gene["seq_region_name"])
     gene_start, gene_end = int(gene["start"]), int(gene["end"])
 
@@ -314,7 +509,7 @@ def design(symbol: str, limit: int = 20, whole_locus: bool = False,
             [(max(1, s - padding), e + padding) for s, e in exons])
         batches = (len(windows) + 49) // 50
         region_note = (f"{len(exons)} exons, {len(windows)} windows, "
-                       f"{batches} Ensembl request(s) (+/-{padding} bp)")
+                       f"{batches} {source_used} request(s) (+/-{padding} bp)")
         # Position is measured along the transcript, not the gene record: the
         # two differ when other isoforms extend the gene's span, which would
         # otherwise squeeze every exon into part of the 0-1 range.
@@ -324,7 +519,7 @@ def design(symbol: str, limit: int = 20, whole_locus: bool = False,
         region_note = "whole locus"
         span_start, span_end = gene_start, gene_end
 
-    sequences = fetch_sequences(chrom, windows)
+    sequences = fetch(chrom, windows)
 
     candidates: list[Candidate] = []
     seen: set[tuple[str, int, str]] = set()
@@ -351,7 +546,10 @@ def design(symbol: str, limit: int = 20, whole_locus: bool = False,
     candidates.sort(key=lambda c: (-c.rule_score, c.gene_fraction))
     return {
         "gene": gene.get("display_name", symbol),
+        # Kept under its old name for compatibility; with the UCSC fallback it
+        # may hold a RefSeq accession instead, which "source" disambiguates.
         "ensembl_id": gene.get("id"),
+        "source": source_used,
         "assembly": gene.get("assembly_name", "GRCh38"),
         "chrom": chrom,
         "gene_start": gene_start,
@@ -372,13 +570,15 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("symbol", help="gene symbol, e.g. HBB")
     parser.add_argument("--limit", type=int, default=20)
+    parser.add_argument("--source", choices=["Ensembl", "UCSC"],
+                        help="force one source instead of trying each in turn")
     parser.add_argument("--whole-locus", action="store_true",
                         help="scan introns too, not just canonical exons")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
 
     try:
-        result = design(args.symbol, args.limit, args.whole_locus)
+        result = design(args.symbol, args.limit, args.whole_locus, source=args.source)
     except RuntimeError as error:
         print(error, file=sys.stderr)
         return 1

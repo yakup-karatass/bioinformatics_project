@@ -1,5 +1,12 @@
 # Current Project Report
 
+> **Superseded in part.** This report describes the state at the end of
+> Yakup's backend and scoring work, and it remains accurate about the engine,
+> the API, the index and the MIT score. Three things in it are now out of
+> date: CFD is implemented (see "Not yet implemented: CFD scoring" below),
+> API tests exist, and two further scorers run on every hit.
+> `CURRENT_PROJECT_REPORT2.md` covers the current state of the whole project.
+
 ## Status: end-to-end prototype validated
 
 The CRISPR-Cas9 off-target search prototype is working across its complete

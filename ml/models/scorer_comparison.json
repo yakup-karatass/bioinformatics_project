@@ -1,0 +1,184 @@
+{
+  "test_sites": 12971,
+  "test_positives": 851,
+  "guides": 58,
+  "bootstrap_draws": 2000,
+  "resampling_unit": "guide",
+  "usable_draws": 2000,
+  "scorers": {
+    "mismatch_count": {
+      "auprc": 0.2707,
+      "auprc_ci": {
+        "lo": 0.2414,
+        "hi": 0.312
+      },
+      "auroc": 0.7087,
+      "auroc_ci": {
+        "lo": 0.6869,
+        "hi": 0.7475
+      }
+    },
+    "MIT": {
+      "auprc": 0.3735,
+      "auprc_ci": {
+        "lo": 0.3375,
+        "hi": 0.439
+      },
+      "auroc": 0.8081,
+      "auroc_ci": {
+        "lo": 0.7855,
+        "hi": 0.8575
+      }
+    },
+    "CFD": {
+      "auprc": 0.4331,
+      "auprc_ci": {
+        "lo": 0.3717,
+        "hi": 0.4965
+      },
+      "auroc": 0.8709,
+      "auroc_ci": {
+        "lo": 0.8499,
+        "hi": 0.8888
+      }
+    },
+    "model": {
+      "auprc": 0.431,
+      "auprc_ci": {
+        "lo": 0.3207,
+        "hi": 0.5784
+      },
+      "auroc": 0.9013,
+      "auroc_ci": {
+        "lo": 0.8728,
+        "hi": 0.9273
+      }
+    }
+  },
+  "differences": {
+    "model_minus_CFD_auprc": {
+      "mean": 0.0138,
+      "lo": -0.1259,
+      "hi": 0.142,
+      "fraction_above_zero": 0.523,
+      "p_two_sided": 0.954
+    },
+    "model_minus_MIT_auprc": {
+      "mean": 0.0688,
+      "lo": -0.072,
+      "hi": 0.1932,
+      "fraction_above_zero": 0.7955,
+      "p_two_sided": 0.409
+    },
+    "CFD_minus_MIT_auprc": {
+      "mean": 0.0549,
+      "lo": -0.0392,
+      "hi": 0.118,
+      "fraction_above_zero": 0.8925,
+      "p_two_sided": 0.215
+    },
+    "model_minus_CFD_auroc": {
+      "mean": 0.031,
+      "lo": -0.0011,
+      "hi": 0.0613,
+      "fraction_above_zero": 0.967,
+      "p_two_sided": 0.066
+    },
+    "model_minus_MIT_auroc": {
+      "mean": 0.0899,
+      "lo": 0.0487,
+      "hi": 0.1198,
+      "fraction_above_zero": 1.0,
+      "p_two_sided": 0.0
+    },
+    "CFD_minus_MIT_auroc": {
+      "mean": 0.0589,
+      "lo": 0.0087,
+      "hi": 0.0874,
+      "fraction_above_zero": 0.9885,
+      "p_two_sided": 0.023
+    }
+  },
+  "guide_level_agreement": {
+    "MIT_vs_CFD": {
+      "rho": 0.652,
+      "p": 0.0,
+      "lo": 0.4341,
+      "hi": 0.797
+    },
+    "MIT_vs_model": {
+      "rho": 0.536,
+      "p": 1.4e-05,
+      "lo": 0.3214,
+      "hi": 0.6907
+    },
+    "CFD_vs_model": {
+      "rho": 0.52,
+      "p": 2.9e-05,
+      "lo": 0.297,
+      "hi": 0.7012
+    }
+  },
+  "riskiest_overlap": {
+    "3": {
+      "k": 3,
+      "agreed_by_all": 1,
+      "distinct_guides": 7,
+      "max_possible_distinct": 9
+    },
+    "5": {
+      "k": 5,
+      "agreed_by_all": 1,
+      "distinct_guides": 11,
+      "max_possible_distinct": 15
+    },
+    "10": {
+      "k": 10,
+      "agreed_by_all": 3,
+      "distinct_guides": 21,
+      "max_possible_distinct": 30
+    }
+  },
+  "vs_measured": {
+    "positives": {
+      "MIT": {
+        "rho": 0.622,
+        "p": 0.0,
+        "lo": 0.4475,
+        "hi": 0.751
+      },
+      "CFD": {
+        "rho": 0.564,
+        "p": 4e-06,
+        "lo": 0.3518,
+        "hi": 0.7341
+      },
+      "model": {
+        "rho": 0.666,
+        "p": 0.0,
+        "lo": 0.4828,
+        "hi": 0.7992
+      }
+    },
+    "log_reads": {
+      "MIT": {
+        "rho": 0.607,
+        "p": 0.0,
+        "lo": 0.4087,
+        "hi": 0.7506
+      },
+      "CFD": {
+        "rho": 0.547,
+        "p": 9e-06,
+        "lo": 0.3241,
+        "hi": 0.7126
+      },
+      "model": {
+        "rho": 0.653,
+        "p": 0.0,
+        "lo": 0.4673,
+        "hi": 0.7925
+      }
+    }
+  }
+}
