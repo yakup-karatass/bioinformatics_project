@@ -8,6 +8,7 @@ publish fails, which pins a job in QUEUED for the whole 24-hour TTL.
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 
 import pytest
 
@@ -44,6 +45,21 @@ def test_mismatch_limit_is_part_of_the_identity(submit, celery):
     four, _ = submit(max_mismatch=4)
     assert three != four
     assert len(celery.published) == 2
+
+
+def test_cache_identity_includes_reference_and_scorer(monkeypatch):
+    from app.config import settings
+    from app.routers import grna
+    from app.schemas import GrnaQuery
+
+    query = GrnaQuery(query=GUIDE, max_mismatch=3)
+    original = grna._job_id(query)
+    monkeypatch.setattr(grna, "settings", replace(settings, assembly="toy"))
+    assert grna._job_id(query) != original
+    monkeypatch.setattr(grna, "settings", replace(settings, index_id="new-index"))
+    assert grna._job_id(query) != original
+    monkeypatch.setattr(grna, "settings", replace(settings, scoring_version=4))
+    assert grna._job_id(query) != original
 
 
 def test_finished_job_is_served_from_cache(submit, states, celery):
@@ -179,6 +195,34 @@ def test_sse_status_event_omits_the_payload(submit, client, states):
 
 def test_sse_for_unknown_job_is_404(client):
     assert client.get(JOB.format("0" * 32) + "/events").status_code == 404
+
+
+def test_sse_closes_after_configured_timeout(submit, client, monkeypatch):
+    from dataclasses import replace
+    from app.config import settings
+    from app.routers import grna
+
+    job_id, _ = submit()
+    monkeypatch.setattr(grna, "settings", replace(settings, sse_max_duration_s=0))
+    with client.stream("GET", JOB.format(job_id) + "/events") as stream:
+        body = "".join(stream.iter_text())
+    assert "event: timeout" in body
+
+
+# ------------------------------------------------------------- readiness
+
+def test_healthz_is_liveness_and_readyz_checks_redis(client):
+    assert client.get("/healthz").json() == {"status": "ok"}
+    assert client.get("/readyz").json() == {"status": "ready"}
+
+
+def test_readyz_returns_503_when_redis_is_unavailable(client, monkeypatch):
+    async def unavailable():
+        raise OSError("Redis unavailable")
+
+    monkeypatch.setattr(client.app.state.redis, "ping", unavailable)
+    response = client.get("/readyz")
+    assert response.status_code == 503
 
 
 # ---------------------------------------------------------------- batch

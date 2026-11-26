@@ -20,5 +20,5 @@ kombu==5.5.4
 redis==5.0.8
 
 pytest==9.1.1
-httpx==0.28.1
+httpx2==2.16.0
 fakeredis==2.40.0

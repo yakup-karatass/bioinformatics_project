@@ -2,6 +2,7 @@ data/
 build/
 .deps/
 .venv/
+.venv-*/
 .venv311/
 .setup-venv/
 __pycache__/

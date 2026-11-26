@@ -307,11 +307,11 @@ Added since:
 
 - CFD verified against CRISPOR's reference on 50,000 random triples
   (maximum deviation 5e-7); MIT re-verified on 20,000 (5e-5).
-- 47 tests pass in 0.25 s with no services running. 33 of them cover the async
-  router: duplicate submission, content addressing, cached results,
+- 51 tests pass with no services running. API tests cover duplicate
+  submission, reference-aware content addressing, cached results,
   failed-job retry, all seven Celery states plus an unknown one, SSE
-  completion and failure, batch fan-out and in-batch deduplication, the
-  100-query bound, and guide validation.
+  completion, timeout and failure, readiness, batch fan-out and in-batch
+  deduplication, the 100-query bound, and guide validation.
 - `pip check` clean in both the API and worker images after the dependency
   changes.
 - The documented toy acceptance result reproduced exactly after the scoring
@@ -358,6 +358,11 @@ own**, not alongside the runtime file: the runtime pins target the worker's
 Python 3.11 image and have no wheels on a newer host interpreter, and the API
 tests need neither.
 
+The scripts used to reproduce model training and analysis have their own
+Python 3.11 manifest, `requirements-ml.txt`. It includes the larger scientific
+stack (PyTorch, pandas, SciPy, scikit-learn, pyBigWig, ONNX and ONNX Script),
+while production inference continues to use ONNX Runtime only.
+
 ```bash
 python3 -m venv .venv-test
 .venv-test/bin/pip install -r requirements-dev.txt
@@ -397,8 +402,10 @@ not load.
   ranking under any combination tested. It is documented, not shipped.
 - Completed jobs expire with the Redis TTL, and the claim key and the result
   backend expire independently.
-- Job ids do not include the index or the scoring version, so a cached result
-  can come from a different index.
+- Job ids now include the assembly label, configured index ID and scoring
+  version as well as the guide and mismatch limit. Change `CRISPR_INDEX_ID`
+  whenever the mounted index contents change; these values separate cache
+  entries but do not build or select the index.
 - The UCSC fallback uses NCBI RefSeq Select where Ensembl uses its canonical
   flag. They agree on the genes tested here, but exon boundaries can differ
   between annotation releases, and the page says which source answered.
@@ -408,12 +415,15 @@ not load.
 ### Next work
 
 1. Persistent job storage (PostgreSQL or MinIO) -- the oldest open item.
-2. Bulge and non-NGG PAM support in the engine, which would raise the recall
-   ceiling above everything else on this list.
+2. Büşra's Windows/WSL UI acceptance for gene design, batch submission and
+   result display; the live toy backend pipeline already passes on CachyOS.
 3. A stricter evaluation excluding the guides shared between training and
-   test. Until this is done, no model-versus-baseline comparison here is a
-   fair one.
-4. More test guides, which is the only thing that will narrow the intervals.
-6. Surface the accessibility track in the interface, as context rather than as
-   a score.
-7. Include the index and scoring version in the job id.
+   test, followed by a larger independent test set.
+4. Decide whether to implement persistent job storage beyond Redis TTLs.
+5. Confirm reference/deployment scope and review the GCC/Redis warnings before
+   production use.
+6. Optionally surface accessibility as context and add bulge/non-NGG PAM
+   support if those features become explicit requirements.
+
+For the latest dependency, backend reliability and verification details, see
+[`YAKUP_RELIABILITY_REPORT.md`](YAKUP_RELIABILITY_REPORT.md).

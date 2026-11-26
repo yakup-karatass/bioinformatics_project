@@ -10,9 +10,9 @@ Client -> FastAPI -> Redis -> Celery worker -> C++/SeqAn3 index -> scored result
 ```
 
 The completed result contains genomic coordinates, strand, PAM, mismatch
-count, a per-site MIT score (`mit_score`), and aggregate MIT guide specificity
-(`mit_guide_specificity`). These are research-ranking outputs, not clinical
-advice.
+count, per-site MIT and CFD scores, an optional ONNX model score and attention,
+and aggregate MIT guide specificity. These are research-ranking outputs, not
+clinical advice.
 
 ## Current project status
 
@@ -36,6 +36,8 @@ Read these documents before making changes:
   scoring.
 - [Project summary](PROJECT_SUMMARY.md): detailed design decisions and native
   engine background.
+- [Yakup reliability report](YAKUP_RELIABILITY_REPORT.md): dependency audit,
+  backend fixes, checks performed, and remaining acceptance work.
 
 ## Requirements
 
@@ -45,9 +47,17 @@ Read these documents before making changes:
 - About 16 GB RAM for the toy/chr22 workflows. Do **not** attempt full GRCh38
   indexing on a 16 GB computer; it needs more than 100 GB peak RAM.
 
-All Python dependencies are exact pins in the single root
-[`requirements.txt`](requirements.txt). It includes API/worker runtime,
-pybind11 native-build support, testing support, and `pip-audit`.
+Production API/worker, native-build, and security-audit Python dependencies are
+exact pins in the root [`requirements.txt`](requirements.txt). Optional test
+dependencies are in `requirements-dev.txt`. The model training and analysis
+scripts use the separately pinned `requirements-ml.txt` so PyTorch, pandas,
+SciPy, scikit-learn and pyBigWig do not inflate production images. Run the ML
+pipeline in a Python 3.11 environment:
+
+```bash
+python3.11 -m venv .venv-ml
+.venv-ml/bin/python -m pip install -r requirements-ml.txt
+```
 
 ## First-time CachyOS setup
 
@@ -136,7 +146,7 @@ then use the standard Docker commands:
 python3 scripts/prepare_fasta.py toy
 docker compose build
 FASTA_NAME=toy.fa docker compose --profile tools run --rm index-builder
-CRISPR_ASSEMBLY=toy docker compose up -d --force-recreate redis api worker
+CRISPR_ASSEMBLY=toy CRISPR_INDEX_ID=toy-v1 docker compose up -d --force-recreate redis api worker
 docker compose ps
 ```
 
@@ -144,10 +154,12 @@ Open `http://localhost:8000/healthz` in a Windows browser, or test from WSL:
 
 ```bash
 curl -s http://localhost:8000/healthz
+curl -i http://localhost:8000/readyz
 ```
 
-The expected response is `{"status":"ok"}`. Continue with the search-job
-commands in [Submit and retrieve a search job](#submit-and-retrieve-a-search-job).
+`/healthz` confirms that the API process is running. `/readyz` also checks
+Redis and returns HTTP 503 if the API cannot accept and track jobs. Continue
+with the search-job commands in [Submit and retrieve a search job](#submit-and-retrieve-a-search-job).
 
 ### 4. Optional: native engine development in WSL
 
@@ -180,6 +192,7 @@ variables use this syntax. The repository must still contain `data/fasta/toy.fa`
 $env:FASTA_NAME = "toy.fa"
 docker compose --profile tools run --rm index-builder
 $env:CRISPR_ASSEMBLY = "toy"
+$env:CRISPR_INDEX_ID = "toy-v1"
 docker compose up -d --force-recreate redis api worker
 ```
 
@@ -240,7 +253,7 @@ The index is stored in Docker's `genome_index` volume, not in Git.
 ### 3. Start Redis, API, and worker
 
 ```bash
-CRISPR_ASSEMBLY=toy docker compose up -d --force-recreate redis api worker
+CRISPR_ASSEMBLY=toy CRISPR_INDEX_ID=toy-v1 docker compose up -d --force-recreate redis api worker
 docker compose ps
 ```
 
@@ -317,11 +330,14 @@ than full GRCh38 but still represents genuine reference data.
 ```bash
 .venv/bin/python scripts/prepare_fasta.py chr22
 FASTA_NAME=chr22.fa docker compose --profile tools run --rm index-builder
-CRISPR_ASSEMBLY=GRCh38 docker compose up -d --force-recreate worker
+CRISPR_ASSEMBLY=GRCh38 CRISPR_INDEX_ID=chr22-v1 docker compose up -d --force-recreate api worker
 ```
 
-The existing API and Redis containers can remain running. Use the same API
-commands shown above after the worker has restarted.
+Redis can remain running. Recreate API and worker together so both use the new
+cache namespace. Use the same API commands shown above after they restart.
+`CRISPR_ASSEMBLY` controls result metadata; `CRISPR_INDEX_ID` separates cache
+entries; building the index volume is what actually selects the searched
+reference.
 
 ## Scores and output fields
 
@@ -422,11 +438,33 @@ results, run the following command. You must rebuild the index afterward:
 docker compose down -v
 ```
 
+### Keep the normal genome-index volume safe during acceptance tests
+
+For a repeat toy test when the default project may contain chr22 or another
+reference, use a separate Compose project name. It creates separate containers
+and volumes. On a fresh run:
+
+```bash
+docker compose -p yakup_acceptance build
+FASTA_NAME=toy.fa docker compose -p yakup_acceptance --profile tools run --rm index-builder
+CRISPR_ASSEMBLY=toy CRISPR_INDEX_ID=toy-v1 docker compose -p yakup_acceptance up -d redis api worker
+```
+
+Run the same POST and status GET commands above. The isolated acceptance
+volumes persist when stopped with:
+
+```bash
+docker compose -p yakup_acceptance down
+```
+
+To start the already-built test stack again, run the `up -d` command without
+rebuilding its index.
+
 ## Run the tests
 
-47 tests: the scoring formulas, and the full job lifecycle of the async
-router. They need no Redis and no broker -- `fakeredis` and a recording Celery
-stub stand in -- and finish in about a quarter of a second.
+51 tests cover scoring, API job lifecycle, cache identity, readiness and SSE
+timeout behavior. They need no Redis and no broker -- `fakeredis` and a
+recording Celery stub stand in -- and finish in about a quarter of a second.
 
 ```bash
 python3 -m venv .venv-test
@@ -435,9 +473,14 @@ python3 -m venv .venv-test
 ```
 
 Install `requirements-dev.txt` **on its own**, not together with
-`requirements.txt`. The runtime file pins `onnxruntime` and `numpy` for the
-worker's Python 3.11 image, and those pins have no wheels on a newer host
-interpreter. The tests need neither.
+`requirements.txt`. The test client uses `httpx2`, required by the pinned
+Starlette version. The runtime file pins `onnxruntime` and `numpy` for the
+worker's Python 3.11 image, and those pins have no wheels on some newer host
+interpreters. The tests need neither.
+
+The optional machine-learning analysis dependencies are listed separately in
+`requirements-ml.txt`; that environment is for rebuilding the training and
+analysis pipeline, not for running the API/worker service.
 
 ## Development checklist
 
@@ -449,9 +492,10 @@ Before starting a new feature:
 3. Run the native test suite after changing engine or scoring code.
 4. Rebuild affected Docker images after changing code or dependencies.
    Editing the page alone needs no rebuild.
-5. Confirm a toy API job reaches `DONE` before moving to chr22. Flush Redis
-   when switching indexes: job IDs are derived from the guide and mismatch
-   limit only, so a cached result from the other index is returned otherwise.
+5. Confirm a toy API job reaches `DONE` before moving to chr22. Set
+   `CRISPR_ASSEMBLY` and change `CRISPR_INDEX_ID` whenever reference/index
+   contents change, then recreate both API and worker. These values separate
+   cached jobs but do not build or select the index volume.
 6. After retraining, re-export the model with `ml/export_onnx.py` and rebuild
    the worker.
 7. Keep large FASTA files, built indexes, local environments, and secrets out

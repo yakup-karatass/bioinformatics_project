@@ -1,0 +1,16 @@
+# Optional research/training environment for scripts under ml/.
+# Install on Python 3.11 with: pip install -r requirements-ml.txt
+# The production API and worker images use requirements.txt only. PyTorch is
+# intentionally kept out of their images; inference uses ONNX Runtime.
+# Select the CPU-only PyTorch wheel: this training run is CPU-oriented and does
+# not need the multi-gigabyte CUDA toolkit dependencies from the default index.
+--extra-index-url https://download.pytorch.org/whl/cpu
+-r requirements.txt
+
+pandas==3.1.1
+scikit-learn==1.9.1
+scipy==1.17.1
+pyBigWig==0.3.30
+torch==2.15.0+cpu
+onnx==1.23.2
+onnxscript==0.7.2

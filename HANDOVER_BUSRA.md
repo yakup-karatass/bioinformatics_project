@@ -1,5 +1,20 @@
 # Handover for Büşra
 
+> **Yakup's reliability pass (2026-11-26):** all declared runtime, test and
+> ML dependencies were checked; the CPU ML environment is installed and the
+> test manifest now includes Starlette's required `httpx2`. Backend fixes add
+> assembly/index/scoring-aware cache keys, Redis readiness, bounded SSE with
+> keep-alives, accurate model availability on zero-hit searches, and ONNX
+> output-shape checks. All 51 tests pass. See
+> [YAKUP_RELIABILITY_REPORT.md](YAKUP_RELIABILITY_REPORT.md) for verification
+> boundaries and remaining work.
+
+> The full live toy pipeline has now also passed on Yakup's CachyOS Docker
+> host: API readiness, Redis, Celery, the native engine and ONNX scoring all
+> succeeded. Expected four-mismatch toy output was five hits with counts
+> `2, 0, 1, 1, 1`, `model_available: true`. The Windows/WSL UI flow remains for
+> Büşra to confirm on her computer.
+
 > **Completed.** Items 1 to 3 of "Recommended next work" are done: CFD
 > scoring from a versioned table, API tests covering duplicate submission,
 > failed-job retry, status mapping and SSE, and the Docker acceptance run.
@@ -66,8 +81,9 @@ Server:
 python3 scripts/prepare_fasta.py toy
 docker compose build
 FASTA_NAME=toy.fa docker compose --profile tools run --rm index-builder
-CRISPR_ASSEMBLY=toy docker compose up -d --force-recreate redis api worker
+CRISPR_ASSEMBLY=toy CRISPR_INDEX_ID=toy-v1 docker compose up -d --force-recreate redis api worker
 curl -s http://localhost:8000/healthz
+curl -i http://localhost:8000/readyz
 ```
 
 Then submit a four-mismatch toy search. It must finish as `DONE` with
@@ -83,16 +99,20 @@ Then submit a four-mismatch toy search. It must finish as `DONE` with
 - Set `CRISPR_ASSEMBLY=toy` for the toy index. For chr22 or full reference
   index runs, set it to `GRCh38` or use the default. The value is metadata only;
   it does not select an index.
-- Job IDs are content-addressed from `query + max_mismatch`. Repeating the same
-  request within Redis's 24-hour TTL returns the same cached job/result. When
-  testing a code change, use a different query/mismatch limit or clear the
-  relevant Redis data deliberately.
+- Job IDs are content-addressed from query, mismatch limit, `CRISPR_ASSEMBLY`,
+  `CRISPR_INDEX_ID` and `CRISPR_SCORING_VERSION`. Set a new index ID whenever
+  the contents of the mounted index volume change. These values separate cache
+  entries; they do not build or select the genome index.
+- `/healthz` is liveness. `/readyz` checks Redis and returns HTTP 503 if the
+  API cannot accept and track jobs. SSE sends keep-alives and closes after
+  `SSE_MAX_DURATION_S` (900 seconds by default); clients can poll or reconnect.
 - `docker compose down` stops services but preserves the Redis and genome-index
   volumes. `docker compose down -v` deletes both the index and cached results;
   rebuild the index afterward.
 - After changing root `requirements.txt`, rebuild and recreate the affected
   container. Rebuild both API and worker if unsure.
-- The API is exposed at `http://localhost:8000`; health check is `/healthz`.
+- The API is exposed at `http://localhost:8000`; liveness is `/healthz` and
+  readiness is `/readyz`.
   Worker diagnostics: `docker compose logs --tail=100 worker`.
 
 ## Result contract
@@ -102,10 +122,17 @@ Completed job results contain:
 ```json
 {
   "scoring": {
-    "model": "MIT (Hsu et al. 2013)",
-    "mit_guide_specificity": 0.0
+    "models": ["MIT (Hsu et al. 2013)", "CFD (Doench et al. 2016)"],
+    "scoring_version": 3,
+    "cfd_table_version": "nbt.3437-CFD",
+    "model_available": true,
+    "mit_guide_specificity": 95.8
   },
-  "hits": [{"target": "...", "mismatches": 2, "mit_score": 12.3456}]
+  "hits": [{
+    "target": "...", "mismatches": 2, "mit_score": 3.71,
+    "cfd_score": 0.62, "model_score": 0.47,
+    "attention": ["20 per-position weights"]
+  }]
 }
 ```
 
@@ -113,8 +140,14 @@ Completed job results contain:
 this is essential for the position-specific MIT calculation. Exact matches are
 not counted as off-target risk when calculating guide specificity.
 
-`assembly` is selected with `CRISPR_ASSEMBLY` (default `GRCh38`). Set it to
+`assembly` is reported from `CRISPR_ASSEMBLY` (default `GRCh38`). Set it to
 `toy` for the synthetic validation index so result metadata remains truthful.
+Set `CRISPR_INDEX_ID` to a new value when rebuilding an index with different
+contents, and keep `CRISPR_SCORING_VERSION` the same in API and worker. Compose
+provides shared defaults for these values.
+
+For the full score interpretation and model evaluation, read
+[`CURRENT_PROJECT_REPORT2.md`](CURRENT_PROJECT_REPORT2.md).
 
 For a toy-volume Docker run, rebuild and start the worker as follows:
 
@@ -125,17 +158,19 @@ CRISPR_ASSEMBLY=toy docker compose up -d --force-recreate api worker
 
 Rebuild both API and worker after dependency changes in root `requirements.txt`.
 
-## Recommended next work
+## Büşra's next steps
 
-1. Add the CFD model. It needs a reviewed, versioned mismatch/PAM lookup table;
-   do not substitute invented penalties. Return its per-hit score alongside
-   `mit_score`, and record the table source/version in the response.
-2. Add API tests using a disposable Redis/Celery test setup, including duplicate
-   submission, failed-job retry, status mapping, and SSE completion.
-3. Run the native toy test before changing index/search code; it verifies both
-   PAM orientations and mismatch limits against planted ground truth.
-4. For persistent auditability (next planned sprint), move final job records
-   from Redis TTL-only storage to PostgreSQL or MinIO.
+1. Review Yakup's reliability changes and keep the runtime, test and ML
+   environments separate as documented in `README.md`.
+2. Check the Windows/WSL UI flow: gene design, batch submission, status
+   handling and result rendering against the updated API contract. The live
+   Docker toy backend pipeline has already passed on Yakup's CachyOS host.
+3. Decide whether the project needs durable job/audit history beyond Redis TTLs.
+   If it does, agree on PostgreSQL or another store and implement it end to end.
+4. Confirm the delivery reference (toy, chr22 or full GRCh38), review the
+   observed compiler/Redis warnings before production use, then update the
+   handovers and sync the completed work to the agreed Yakup branch. Full
+   GRCh38 indexing needs more than 100 GB peak RAM.
 
 ## Safe change checklist
 

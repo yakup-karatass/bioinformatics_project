@@ -11,6 +11,7 @@
 import asyncio
 import hashlib
 import json
+import time
 
 from celery.result import AsyncResult
 from fastapi import APIRouter, HTTPException, Request
@@ -27,7 +28,17 @@ _STATE = {"PENDING": "QUEUED", "RECEIVED": "QUEUED", "RETRY": "QUEUED", "STARTED
 
 
 def _job_id(q: GrnaQuery) -> str:
-    return hashlib.sha256(f"{q.query}:{q.max_mismatch}".encode()).hexdigest()[:32]
+    # Results are only reusable for the same reference, index revision and
+    # scorer contract. Bump CRISPR_INDEX_ID after rebuilding an index in place.
+    identity = {
+        "query": q.query,
+        "max_mismatch": q.max_mismatch,
+        "assembly": settings.assembly,
+        "index_id": settings.index_id,
+        "scoring_version": settings.scoring_version,
+    }
+    payload = json.dumps(identity, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(payload.encode()).hexdigest()[:32]
 
 
 def _fetch(celery, job_id: str) -> JobStatus:
@@ -97,6 +108,8 @@ async def job_events(request: Request, job_id: str):
 
     async def gen():
         last = None
+        started = time.monotonic()
+        heartbeat_at = started
         while not await request.is_disconnected():
             st = await run_in_threadpool(_fetch, request.app.state.celery, job_id)
             if st.status != last:
@@ -105,6 +118,14 @@ async def job_events(request: Request, job_id: str):
             if st.status in ("DONE", "FAILED"):
                 yield f"event: result\ndata: {st.model_dump_json()}\n\n"
                 return
+            now = time.monotonic()
+            if now - started >= settings.sse_max_duration_s:
+                timeout = JobStatus(job_id=job_id, status=st.status)
+                yield f"event: timeout\ndata: {timeout.model_dump_json(exclude={'result'})}\n\n"
+                return
+            if now - heartbeat_at >= settings.sse_heartbeat_s:
+                yield ": keep-alive\n\n"
+                heartbeat_at = now
             await asyncio.sleep(1.0)
 
     return StreamingResponse(gen(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})

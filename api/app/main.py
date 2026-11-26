@@ -1,9 +1,10 @@
+import asyncio
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 import redis.asyncio as aioredis
 from celery import Celery
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
@@ -41,7 +42,19 @@ app.include_router(design.router, prefix="/api/v1/grna", tags=["design"])
 
 @app.get("/healthz", include_in_schema=False)
 async def healthz():
+    """Liveness: the API process is responsive; dependency-free by design."""
     return {"status": "ok"}
+
+
+@app.get("/readyz", include_in_schema=False)
+async def readyz():
+    """Readiness: Redis is reachable, so the API can accept and track jobs."""
+    try:
+        if await asyncio.wait_for(app.state.redis.ping(), timeout=2.0):
+            return {"status": "ready"}
+    except Exception:  # noqa: BLE001 - health endpoint must report unavailable
+        pass
+    raise HTTPException(status_code=503, detail="Redis is unavailable")
 
 
 # Mounted last so it cannot shadow the API routes above.  Guarded because the

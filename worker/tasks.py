@@ -19,7 +19,7 @@ log = get_task_logger(__name__)
 
 # Bump whenever the scoring output changes shape or values, so cached results
 # from an older build are distinguishable from current ones.
-SCORING_VERSION = 3
+SCORING_VERSION = int(os.getenv("CRISPR_SCORING_VERSION", "3"))
 
 
 @app.task(
@@ -51,8 +51,14 @@ def search_offtargets_task(self, query: str, max_mismatch: int = 3) -> dict:
 
     # One batched call for the whole hit list rather than one per site.
     models = ["MIT (Hsu et al. 2013)", "CFD (Doench et al. 2016)"]
-    scores, attention = model_runtime.score_pairs(
-        [query] * len(hits), [h["target"] for h in hits])
+    if hits:
+        scores, attention = model_runtime.score_pairs(
+            [query] * len(hits), [h["target"] for h in hits])
+        model_available = scores is not None
+    else:
+        # Empty scans still report whether the model loaded successfully.
+        model_available = model_runtime.available()
+        scores, attention = ([], []) if model_available else (None, None)
     if scores is not None:
         models.append("CNN-BiLSTM+attention (this project)")
         for hit, score, weights in zip(hits, scores, attention):
@@ -73,7 +79,7 @@ def search_offtargets_task(self, query: str, max_mismatch: int = 3) -> dict:
             "models": models,
             "scoring_version": SCORING_VERSION,
             "cfd_table_version": CFD_TABLE_VERSION,
-            "model_available": scores is not None,
+            "model_available": model_available,
             "mit_guide_specificity": guide_specificity(hits),
             "note": (
                 "MIT scores are on a 0-100 relative activity scale; CFD and the "

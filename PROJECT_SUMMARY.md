@@ -38,7 +38,9 @@ The system is decoupled into three distinct architectural layers to avoid blocki
 ```
 bioinformatics_project/
 ├── docker-compose.yml              # Multi-container orchestration (API, Worker, Redis, Index-Builder)
-├── requirements.txt                # Pinned Python dependencies for API, worker, build, and tests
+├── requirements.txt                # Pinned API/worker runtime, native build, and audit dependencies
+├── requirements-dev.txt            # Isolated API/scoring test dependencies
+├── requirements-ml.txt             # Optional training/analysis stack
 ├── .gitignore                      # Excludes large binaries, indexes, and fasta files
 ├── engine/                         # HPC C++ Core Engine & pybind11 Module
 │   ├── CMakeLists.txt              # C++20 build definition (finds SeqAn3 & pybind11)
@@ -96,9 +98,9 @@ bioinformatics_project/
 
 ### D. Microservice & Orchestration Layer
 - **FastAPI Router (`api/app/routers/grna.py`):**
-  - **Idempotency & Coalescing:** Computes SHA-256 hash of `query + max_mismatch`. Uses Redis `SET NX` locks to ensure concurrent identical requests do not duplicate backend worker tasks.
+  - **Idempotency & Coalescing:** Computes SHA-256 from the guide, mismatch limit, assembly label, index ID, and scoring version. Uses Redis `SET NX` locks to coalesce identical work within that namespace.
   - **Non-blocking Event Loop:** Wraps synchronous Celery dispatch and Redis calls with `run_in_threadpool`.
-  - **Push Notifications:** Provides an SSE endpoint `/api/v1/grna/jobs/{job_id}/events` for live progress updates.
+  - **Health and updates:** `/healthz` reports liveness, `/readyz` checks Redis readiness, and the bounded SSE endpoint `/api/v1/grna/jobs/{job_id}/events` emits status updates and keep-alives.
 - **Celery Worker (`worker/`):**
   - Configured with `--pool=threads` so worker threads share a single loaded memory instance of the multi-gigabyte FM-index.
   - Uses `@worker_ready.connect` signal to eagerly warm up the index at container boot, avoiding first-query latency.
@@ -184,7 +186,47 @@ curl -s http://localhost:8000/api/v1/grna/jobs/<job_id>
 
 ---
 
-## 5. Next Steps for Upcoming Sprints
-1. **Scoring Algorithms:** MIT single-site and aggregate guide-specificity scoring are implemented in `worker/scoring.py` and attached to worker results. Add CFD (Cutting Frequency Determination) next, using a reviewed, versioned mismatch/PAM lookup table.
-2. **Batch Ingestion:** Test and benchmark large guide batches (`POST /api/v1/grna/search/batch`).
-3. **Persistent Result Storage:** Transition completed jobs from Redis TTL expiration to PostgreSQL / MinIO for audit trails and result persistence.
+## 5. Current Status and Remaining Work
+
+The MIT and CFD scorers, trained ONNX model, gene-design endpoint, web
+interface, Docker setup, and live toy API-to-worker pipeline are implemented.
+The latest live acceptance run returned the expected five toy hits, and all 51
+automated tests pass. Details are in `CURRENT_PROJECT_REPORT2.md` and
+`YAKUP_RELIABILITY_REPORT.md`.
+
+### Required to close the prototype handover
+
+1. **Büşra's Windows/WSL acceptance:** verify gene design, batch submission,
+   status handling and result display against the running backend.
+2. **Choose the job-history policy:** either accept and document Redis TTL
+   expiration for this prototype, or implement persistent job records and
+   test restart/expiry behavior.
+3. **Confirm the delivery reference and deployment settings:** record whether
+   the deliverable targets toy, chr22 or full GRCh38; review the observed GCC
+   and Redis warnings before any production deployment. Full GRCh38 indexing
+   needs more than 100 GB peak RAM.
+4. **Release closeout:** rerun the test suite after any changes, update the
+   handover/report, and sync the completed work to the agreed Yakup branch.
+
+### Highest-impact research work
+
+5. Re-evaluate the model with test guides excluded from training. The current
+   GUIDE-seq test guides overlap with CHANGE-seq training, so current model
+   comparisons are not a fair unseen-guide evaluation.
+6. Expand the independent held-out guide set and update the confidence
+   intervals; the current test set contains 58 guides.
+
+### Optional scope expansion
+
+- Add DNA/RNA bulge and non-NGG PAM search only if the project requires that
+  broader recall. The current implementation is scoped to SpCas9 NGG and up to
+  four substitutions.
+- Keep chromatin accessibility as an optional contextual UI layer; current
+  analysis found no ranking improvement from adding it.
+
+There is no software state that guarantees “no mistakes.” This checklist is a
+bounded acceptance and evidence plan; keep the model and search limitations
+visible in reports and UI.
+
+For the live acceptance result, dependency notes and warnings, see
+`YAKUP_RELIABILITY_REPORT.md`.

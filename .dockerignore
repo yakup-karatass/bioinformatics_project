@@ -6,6 +6,7 @@
 .env
 .deps
 .venv
+.venv-*
 .venv311
 .setup-venv
 build

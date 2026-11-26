@@ -369,10 +369,9 @@ guide selection in general.
 ## 8. Reproducing
 
 ```bash
-# dependencies (venv, CPU-only torch)
-python3 -m venv ~/mlenv
-~/mlenv/bin/pip install torch scikit-learn numpy pyBigWig
-sudo apt install -y python3-pandas
+# dependencies (Python 3.11)
+python3.11 -m venv .venv-ml
+.venv-ml/bin/python -m pip install -r requirements-ml.txt
 
 # data (~635 MB, Git LFS)
 GIT_LFS_SKIP_SMUDGE=1 git clone --depth 1 \
@@ -384,13 +383,13 @@ unzip -q files/datasets.zip -d files/
 python3 ml/inspect_data.py ~/crispr_data        # dataset composition
 python3 ml/reachability.py ~/crispr_data        # engine coverage ceiling
 python3 ml/prepare_data.py ~/crispr_data        # -> ml/data/*.npz
-~/mlenv/bin/python ml/train_model.py            # -> ml/models/
-~/mlenv/bin/python ml/train_model.py --shuffle-labels   # attention control
-~/mlenv/bin/python ml/encode_setup.py --search
-~/mlenv/bin/python ml/encode_setup.py --download ENCFF093FUQ
-~/mlenv/bin/python ml/add_accessibility.py ml/encode/ENCFF093FUQ.bigWig
-~/mlenv/bin/python ml/compare_scorers.py          # intervals and agreement
-~/mlenv/bin/python ml/export_onnx.py              # -> worker/offtarget.onnx
+.venv-ml/bin/python ml/train_model.py            # -> ml/models/
+.venv-ml/bin/python ml/train_model.py --shuffle-labels   # attention control
+.venv-ml/bin/python ml/encode_setup.py --search
+.venv-ml/bin/python ml/encode_setup.py --download ENCFF093FUQ
+.venv-ml/bin/python ml/add_accessibility.py ml/encode/ENCFF093FUQ.bigWig
+.venv-ml/bin/python ml/compare_scorers.py          # intervals and agreement
+.venv-ml/bin/python ml/export_onnx.py              # -> worker/offtarget.onnx
 ```
 
 `ml/data/` and `ml/encode/` are not in Git: the npz files are regenerable and

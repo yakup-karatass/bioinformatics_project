@@ -22,6 +22,9 @@ services:
       REDIS_URL: redis://redis:6379/2
       CELERY_BROKER_URL: redis://redis:6379/0
       CELERY_RESULT_BACKEND: redis://redis:6379/1
+      CRISPR_ASSEMBLY: "${CRISPR_ASSEMBLY:-GRCh38}"
+      CRISPR_INDEX_ID: "${CRISPR_INDEX_ID:-default}"
+      CRISPR_SCORING_VERSION: "${CRISPR_SCORING_VERSION:-3}"
     depends_on:
       redis: {condition: service_healthy}
 
@@ -35,6 +38,8 @@ services:
       CRISPR_INDEX_DIR: /data/index
       # Set CRISPR_ASSEMBLY=toy when validating against data/fasta/toy.fa.
       CRISPR_ASSEMBLY: "${CRISPR_ASSEMBLY:-GRCh38}"
+      CRISPR_INDEX_ID: "${CRISPR_INDEX_ID:-default}"
+      CRISPR_SCORING_VERSION: "${CRISPR_SCORING_VERSION:-3}"
     volumes:
       - genome_index:/data/index:ro
     depends_on:

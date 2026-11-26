@@ -1,5 +1,12 @@
 # Handover for Yakup
 
+> **Reliability update (2026-11-26):** backend hardening is complete and the
+> live toy pipeline has now passed using a separate Docker Compose project so
+> existing genome-index volumes were preserved. The worker image compiled the
+> native engine, loaded the ONNX model and returned the expected five toy hits.
+> See [`YAKUP_RELIABILITY_REPORT.md`](YAKUP_RELIABILITY_REPORT.md) for the
+> full result and remaining work.
+
 ## Current state
 
 Büşra's scoring, model and interface portion is complete in branch `busra`:
@@ -19,12 +26,11 @@ Büşra's scoring, model and interface portion is complete in branch `busra`:
 - `ml/compare_scorers.py` puts confidence intervals on every AUPRC and AUROC
   figure, resampling guides rather than rows, and measures how far the three
   scorers agree. Two claims in the earlier report did not survive it.
-- `tests/test_api_jobs.py` adds 33 job-lifecycle tests for the async router.
-  With the existing scoring tests the suite is 47 tests and runs in 0.25 s.
+- API job tests cover retries, duplicate requests, reference-aware cache IDs,
+  readiness and bounded SSE. With scoring tests the suite has 51 passing tests.
 
-**One of your files was changed.** `api/app/routers/grna.py` carries a bug fix;
-the reasoning is in "Changes inside your code" below. Nothing else of yours
-was modified.
+The backend changes and regression tests are listed in "Changes inside your
+code" below. `HANDOVER_BUSRA.md` explains what Büşra should verify next.
 
 ## What to run first
 
@@ -32,14 +38,13 @@ was modified.
 bash scripts/setup_cachyos.sh        # unchanged
 python3 -m venv .venv-test
 .venv-test/bin/pip install -r requirements-dev.txt
-.venv-test/bin/pytest tests/ -q      # 47 passed
+.venv-test/bin/pytest tests/ -q      # 51 passed
 ```
 
 `requirements-dev.txt` is installed **on its own**, not together with
-`requirements.txt`. The runtime file pins `onnxruntime` and `numpy` for the
-worker's Python 3.11 image, and those pins have no wheels on a newer host
-interpreter. The API tests need neither: `fakeredis` and a recording Celery
-stub stand in for Redis and the broker, so the suite needs nothing running.
+`requirements.txt`. It includes `httpx2` for the pinned Starlette test client.
+The API tests need no services running: `fakeredis` and a recording Celery
+stub stand in for Redis and the broker.
 
 To serve the model, the ONNX graph has to exist before the worker image is
 built. It is committed, so a fresh clone works; regenerate it only after
@@ -61,7 +66,8 @@ Validated locally on WSL2 + Docker Desktop:
   the attention weights; the export script deletes its own output and exits
   non-zero above 1e-5, so a graph that disagrees with the model cannot reach
   the worker.
-- 47 tests pass.
+- 51 tests pass; see the reliability report for the live result and verification
+  boundaries.
 
 ## Changes inside your code
 
@@ -123,11 +129,12 @@ Everything in the previous handover still applies. In addition:
   `model loaded:` in the worker log.
 - **`SCORING_VERSION` is now 3.** Bump it whenever the scoring output changes
   shape or values, so cached results from an older build stay distinguishable.
-- **Job ids are still content-addressed from `query + max_mismatch` only.**
-  They do not include the index, the assembly label or the scoring version.
-  Switching between the toy and chr22 indices therefore returns the previous
-  index's cached result for the same guide. Flush Redis deliberately when
-  swapping indices. This caught us during the toy acceptance run.
+- **Job IDs include cache namespace settings now.** They hash query,
+  mismatch-limit, `CRISPR_ASSEMBLY`, `CRISPR_INDEX_ID` and
+  `CRISPR_SCORING_VERSION`. Change `CRISPR_INDEX_ID` whenever the contents of
+  the mounted index volume change, and recreate API and worker together.
+  These values separate cached jobs; the index builder still controls which
+  reference is actually searched.
 - **The index builder overwrites the volume.** `genome.bin` and `index.fm` are
   fixed names, so a toy build destroys a chr22 index. Back the two files up
   first:
@@ -241,26 +248,18 @@ constantly, against roughly 50 MB for onnxruntime plus a 284 KB model.
 
 ## Recommended next work
 
-1. **Persistent job storage (PostgreSQL or MinIO).** Carried over from your own
-   list and still the largest gap. Results vanish with the Redis TTL, and the
-   claim key and the result backend expire independently, so a finished job can
-   read `QUEUED` again once its result has gone but its claim has not.
-2. **Bulge and non-NGG PAM support in the engine.** This is the single biggest
-   limit on the science, not on the code. The engine reaches 7.9% of
-   CHANGE-seq positives and 56.0% of GUIDE-seq positives; everything else is a
-   bulge, more than four substitutions, or a non-NGG PAM. Every recall number
-   in the report is capped by this.
-3. **Put the index and scoring version into the job id.** The current id is
-   `sha256(query + max_mismatch)`, which silently serves a result computed
-   against a different index.
-4. **An SSE timeout.** `job_events` polls until the client disconnects. A job
-   stuck in `QUEUED` holds the connection and a threadpool slot indefinitely.
-5. **Give UCSC the same treatment as a first-class source if it is ever
-   relied on.** It is a fallback today: the annotation release is NCBI
-   RefSeq Select rather than Ensembl canonical, so exon boundaries can differ
-   slightly between the two, and the page says so when it falls back.
-6. **Pin the transitive dependency set**, by lockfile or by `pip freeze`, so a
-   rebuild resolves what was tested. The kombu failure is the example.
+1. Verify the UI guide-design and result-display path on Büşra's Windows/WSL
+   setup. The API-to-ONNX toy scan has passed live on CachyOS.
+2. Decide whether to keep Redis TTL-only job history or implement durable
+   storage for audit/restart requirements.
+3. Confirm reference scope and review the non-fatal GCC/Redis deployment
+   warnings before production use.
+4. For stronger model evidence, rerun evaluation with test guides excluded
+   from training and expand the independent held-out guide set.
+5. Consider dependency lockfiles for the full transitive package set; direct
+   requirements are pinned, but transitive resolution is not fully locked.
+6. Keep bulge/non-NGG PAM support and a richer UCSC annotation path as future
+   work unless they become explicit deliverable requirements.
 
 ## Safe change checklist
 

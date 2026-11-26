@@ -100,4 +100,17 @@ def score_pairs(guides: list[str], targets: list[str]
         log.exception("model inference failed; only MIT and CFD will be returned")
         return None, None
 
+    if len(scores) != len(guides) or len(attention) != len(guides):
+        log.error(
+            "model returned inconsistent batch sizes: expected %d, got %d scores and %d attention rows",
+            len(guides), len(scores), len(attention),
+        )
+        return None, None
+    if any(len(row) != 20 for row in attention):
+        log.error("model returned attention rows that are not 20 positions long")
+        return None, None
+    if not np.isfinite(scores).all() or not np.isfinite(attention).all():
+        log.error("model returned non-finite score or attention values")
+        return None, None
+
     return scores, attention
