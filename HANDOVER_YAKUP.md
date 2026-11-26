@@ -261,6 +261,10 @@ constantly, against roughly 50 MB for onnxruntime plus a 284 KB model.
 6. Keep bulge/non-NGG PAM support and a richer UCSC annotation path as future
    work unless they become explicit deliverable requirements.
 
+When Büşra completes her Windows/WSL UI check and any agreed storage work, she
+should commit and push those updates to `busra`. Yakup will review and bring
+the accepted changes into `yakup` before continuing development.
+
 ## Safe change checklist
 
 Unchanged from your handover, plus:

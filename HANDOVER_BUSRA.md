@@ -168,9 +168,13 @@ Rebuild both API and worker after dependency changes in root `requirements.txt`.
 3. Decide whether the project needs durable job/audit history beyond Redis TTLs.
    If it does, agree on PostgreSQL or another store and implement it end to end.
 4. Confirm the delivery reference (toy, chr22 or full GRCh38), review the
-   observed compiler/Redis warnings before production use, then update the
-   handovers and sync the completed work to the agreed Yakup branch. Full
-   GRCh38 indexing needs more than 100 GB peak RAM.
+   observed compiler/Redis warnings before production use, and record the
+   results in the handover. Full GRCh38 indexing needs more than 100 GB peak
+   RAM.
+
+After completing these items, commit and push Büşra's work to the `busra`
+branch and notify Yakup. Yakup will review it, rerun the relevant checks and
+bring the completed changes into `yakup` before continuing development there.
 
 ## Safe change checklist
 

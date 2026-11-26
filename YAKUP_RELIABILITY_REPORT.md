@@ -117,8 +117,9 @@ setting and compiler recommendation should be reviewed before production use.
 3. Confirm the delivery reference (toy, chr22 or full GRCh38) and review the
    observed GCC/Redis warnings before any production deployment. Full GRCh38
    indexing needs more than 100 GB peak RAM.
-4. Rerun tests after any changes, update handovers, and sync the completed work
-   to the agreed Yakup branch.
+4. When Büşra pushes her completed Windows/WSL and any agreed storage work to
+   `busra`, review it, rerun relevant tests, update the handovers, and merge
+   the accepted changes into `yakup` before continuing development.
 
 ### Best-impact research improvements
 
