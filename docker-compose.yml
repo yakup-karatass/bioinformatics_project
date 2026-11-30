@@ -24,6 +24,10 @@ services:
       CELERY_RESULT_BACKEND: redis://redis:6379/1
       CRISPR_ASSEMBLY: "${CRISPR_ASSEMBLY:-GRCh38}"
       CRISPR_INDEX_ID: "${CRISPR_INDEX_ID:-default}"
+      # Contigs the mounted index covers, so the interface can say what was
+      # searched instead of implying the whole assembly. Comma-separated;
+      # leave empty to claim nothing.
+      CRISPR_INDEX_CONTIGS: "${CRISPR_INDEX_CONTIGS:-}"
       CRISPR_SCORING_VERSION: "${CRISPR_SCORING_VERSION:-3}"
     depends_on:
       redis: {condition: service_healthy}
@@ -39,6 +43,10 @@ services:
       # Set CRISPR_ASSEMBLY=toy when validating against data/fasta/toy.fa.
       CRISPR_ASSEMBLY: "${CRISPR_ASSEMBLY:-GRCh38}"
       CRISPR_INDEX_ID: "${CRISPR_INDEX_ID:-default}"
+      # Contigs the mounted index covers, so the interface can say what was
+      # searched instead of implying the whole assembly. Comma-separated;
+      # leave empty to claim nothing.
+      CRISPR_INDEX_CONTIGS: "${CRISPR_INDEX_CONTIGS:-}"
       CRISPR_SCORING_VERSION: "${CRISPR_SCORING_VERSION:-3}"
     volumes:
       - genome_index:/data/index:ro

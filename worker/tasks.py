@@ -22,6 +22,27 @@ log = get_task_logger(__name__)
 SCORING_VERSION = int(os.getenv("CRISPR_SCORING_VERSION", "3"))
 
 
+def _searched_contigs() -> list[str] | None:
+    """Contigs the mounted index covers, as declared by the operator.
+
+    Returns None when nothing is declared, which the interface shows as an
+    unknown scope rather than guessing.  Names are normalised to Ensembl's
+    style (22, not chr22) to match the contig names in hits.
+    """
+    raw = os.getenv("CRISPR_INDEX_CONTIGS", "").strip()
+    if not raw:
+        return None
+    contigs: list[str] = []
+    for part in raw.split(","):
+        name = part.strip()
+        if not name:
+            continue
+        bare = name[3:] if name.lower().startswith("chr") else name
+        if bare not in contigs:
+            contigs.append(bare)
+    return contigs or None
+
+
 @app.task(
     bind=True,
     name="crispr.search_offtargets",
@@ -72,6 +93,11 @@ def search_offtargets_task(self, query: str, max_mismatch: int = 3) -> dict:
         # index.  Deployment selects the truthful label without coupling it
         # to a filename.
         "assembly": os.getenv("CRISPR_ASSEMBLY", "GRCh38"),
+        # The assembly names the reference; these name the part of it that was
+        # actually searched.  A guide can only be called clean where the index
+        # looked.
+        "index_id": os.getenv("CRISPR_INDEX_ID", "default"),
+        "searched_contigs": _searched_contigs(),
         "coordinate_system": "0-based, half-open",
         "n_hits": len(hits),
         "hits_by_mismatch": by_mm,

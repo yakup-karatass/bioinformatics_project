@@ -134,6 +134,7 @@
         the CFD score: red is a site predicted to be cut efficiently, green one that
         is probably tolerated. The on-target site is marked in blue, and the number after each chromosome is how many off-target
         sites it carries. Hover a mark for its coordinates.</p>
+      <p class="note" id="riskMapScope"></p>
       <div id="riskMap"></div>
     </div>
 
@@ -742,13 +743,30 @@ const bareChrom = (chrom) => String(chrom).replace(/^chr/i, "").toUpperCase();
 // A guide's risk is not one number: three mismatches in a gene desert matter
 // less than one in an exon elsewhere.  Showing where the matches fall, to
 // scale, is the part a score cannot carry.
-function drawRiskMap(hits, assembly) {
+// What the index actually covers, as the worker declared it.  Returns null
+// when nothing was declared, or when the declaration contradicts the hits --
+// a wrong scope drawn confidently is worse than an unknown one.
+function searchedScope(result, hits) {
+  const declared = result.searched_contigs;
+  if (!Array.isArray(declared) || !declared.length) return null;
+  const scope = new Set(declared.map((name) => bareChrom(name)));
+  const contradicted = hits.some((hit) => !scope.has(bareChrom(hit.chrom)));
+  return contradicted ? null : scope;
+}
+
+function drawRiskMap(hits, result) {
   const box = $("riskMapBox");
   const usable = hits.filter((hit) => CHROM_LENGTHS[bareChrom(hit.chrom)]);
-  if (!usable.length || assembly === "toy") {
+  if (!usable.length || result.assembly === "toy") {
     box.classList.add("hidden");
     return;
   }
+
+  // A lane with no marks means one of two very different things: searched and
+  // clean, or never searched at all.  The map has to tell them apart, or it
+  // reads as a genome-wide clean bill of health for an index that may hold
+  // one chromosome.
+  const scope = searchedScope(result, usable);
 
   const longest = CHROM_LENGTHS["1"];
   const labelWidth = 34, width = 640, laneHeight = 15, markHeight = 11;
@@ -795,13 +813,33 @@ function drawRiskMap(hits, assembly) {
       ? `<text x="${labelWidth + laneWidth + 5}" y="${y + markHeight - 1}" font-size="9"
                fill="var(--muted)">${offTargets}</text>`
       : "";
+    const searched = !scope || scope.has(chrom);
     return `
       <text x="${labelWidth - 6}" y="${y + markHeight - 1}" font-size="9.5"
-            fill="var(--muted)" text-anchor="end">${chrom}</text>
+            fill="var(--muted)" text-anchor="end"
+            opacity="${searched ? 1 : 0.4}">${chrom}</text>
       <rect x="${labelWidth}" y="${y + 3}" width="${laneWidth}" height="${markHeight - 6}"
-            rx="2" fill="var(--line)"></rect>
+            rx="2" fill="var(--line)" opacity="${searched ? 1 : 0.3}"
+            ${searched ? "" : 'stroke="var(--line)" stroke-dasharray="3 3"'}>
+        ${searched ? "" : `<title>${chrom} is not in this index; it was not searched</title>`}
+      </rect>
       ${marks}${tally}`;
   }).join("");
+
+  const unsearched = scope
+    ? CHROM_ORDER.filter((chrom) => !scope.has(chrom))
+    : CHROM_ORDER;
+  $("riskMapScope").innerHTML = !scope
+    ? `<strong>The searched scope was not declared.</strong> An empty lane here
+       means no match was reported, not that the chromosome was searched and
+       found clean. Set <code>CRISPR_INDEX_CONTIGS</code> to what the index
+       covers and this map will say which chromosomes were actually looked at.`
+    : unsearched.length
+      ? `Searched: ${[...scope].sort((a, b) => CHROM_ORDER.indexOf(a) - CHROM_ORDER.indexOf(b))
+           .map((c) => "chr" + c).join(", ")}. The ${unsearched.length} faded
+         lanes are not in this index and were <strong>not searched</strong>, so
+         they are blank for want of looking, not for want of matches.`
+      : "Every chromosome in this assembly is in the index and was searched.";
 
   box.classList.remove("hidden");
   $("riskMap").innerHTML = `
@@ -850,6 +888,17 @@ function downloadCsv() {
   URL.revokeObjectURL(url);
 }
 
+// "GRCh38" is where people read how much was searched, and with a
+// chr22 index it overstates it by a factor of thirty-five.
+function scopeLabel(result) {
+  const declared = result.searched_contigs;
+  if (!Array.isArray(declared) || !declared.length) return "";
+  const names = declared.map((c) => "chr" + bareChrom(c));
+  return names.length > 4
+    ? ` (${names.length} contigs searched)`
+    : ` (${names.join(", ")} searched)`;
+}
+
 function renderOffTargets(result, candidate) {
   lastResult = result;
   lastCandidate = candidate;
@@ -862,7 +911,7 @@ function renderOffTargets(result, candidate) {
     <strong class="mono">${esc(candidate.spacer)}</strong>
     <span class="note">${esc(candidate.pam)} · ${esc(candidate.strand)} strand</span><br>
     <span class="note">
-      ${esc(result.assembly)} · ${result.n_hits} matches
+      ${esc(result.assembly)}${scopeLabel(result)} · ${result.n_hits} matches
       (${offTargets.length} off-target) ·
       MIT specificity <strong>${specificity ?? "—"}</strong> ·
       ${result.elapsed_s}s<br>
@@ -877,7 +926,7 @@ function renderOffTargets(result, candidate) {
       '<tbody><tr><td class="note">No off-target sites found at this limit.</td></tr></tbody>';
     drawOffTargetTrack([]);
     drawAttention([]);
-    drawRiskMap(hits, result.assembly);
+    drawRiskMap(hits, result);
     return;
   }
 
@@ -907,7 +956,7 @@ function renderOffTargets(result, candidate) {
   $("offTargets").innerHTML = header + "<tbody>" + body + "</tbody>";
   drawAttention(offTargets);
   drawOffTargetTrack(offTargets);
-  drawRiskMap(hits, result.assembly);
+  drawRiskMap(hits, result);
 }
 
 // ---------------------------------------------------------------- wiring
