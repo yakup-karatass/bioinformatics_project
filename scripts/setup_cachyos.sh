@@ -38,6 +38,8 @@ fi
 .setup-venv/bin/uv venv --clear --seed .venv --python 3.11
 .venv/bin/python -m pip install --upgrade pip
 .venv/bin/python -m pip install -r requirements.txt
+# Test-only packages: the validation step below runs the suite with pytest.
+.venv/bin/python -m pip install -r requirements-dev.txt
 
 echo "==> Fetching SeqAn3 v3.3.0"
 if [[ ! -d .deps/seqan3/.git ]]; then
@@ -59,7 +61,7 @@ cmake --build build -j"$(nproc)"
 echo "==> Running toy-genome native validation"
 .venv/bin/python scripts/prepare_fasta.py toy
 .venv/bin/python scripts/test_engine.py --module-dir build --fasta data/fasta/toy.fa --rebuild
-.venv/bin/python -m unittest discover -s tests -v
+.venv/bin/python -m pytest tests/ -q
 
 echo
 echo "Setup and native validation completed."
