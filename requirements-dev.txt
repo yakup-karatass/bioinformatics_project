@@ -20,5 +20,10 @@ kombu==5.5.4
 redis==5.0.8
 
 pytest==9.1.1
-httpx2==2.16.0
+httpx2==2.16.0          # what the pinned Starlette TestClient imports
 fakeredis==2.40.0
+
+# Auditing. Kept here rather than in requirements.txt so the tool does not
+# ship inside the API and worker images; it still audits that file:
+#   .venv-test/bin/pip-audit -r requirements.txt
+pip-audit==2.10.1

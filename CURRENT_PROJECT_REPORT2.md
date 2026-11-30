@@ -349,6 +349,40 @@ Added since:
   gene resolution, candidate generation, IGV tracks, single and batch scans,
   sorting, CSV export.
 
+### Delivery reference and deployment warnings
+
+**Reference.** chr22, declared rather than implied: `CRISPR_INDEX_ID=chr22`
+and `CRISPR_INDEX_CONTIGS=22`, which the API returns and the page shows as
+`GRCh38 (chr22 searched)`. Full GRCh38 indexing needs more than 100 GB peak
+RAM, so it is out of reach on the machines this was built on; the toy index
+remains a functional test only.
+
+**Compiler warnings.** The worker build emits 14, and none of them come from
+this project's code -- which matters because `CMakeLists.txt` compiles the
+engine with `-Wall -Wextra`, so they would have shown up if they existed.
+Thirteen are `-Winterference-size` from SeqAn3's `buffer_queue`, `latch` and
+`reader_writer_manager` headers, reporting that
+`std::hardware_destructive_interference_size` can vary with compiler version
+or `-mtune`. They concern padding in SeqAn3's parallel structures, which this
+project does not use; they arrive through an include chain.
+
+The fourteenth is SeqAn3's own advisory that GCC below 12.3 may have bugs
+that break its compilation. The builder image is `python:3.11-bookworm`,
+which ships GCC 12.2. The build succeeds and the toy ground-truth test passes
+at mismatch limits 3 and 4, which is the check that matters for search
+correctness, but the advisory is a real one: before any production
+deployment the builder should move to a base with GCC 12.3 or newer.
+
+**Redis warnings.** None on WSL2 with Docker Desktop: 37 log lines, no
+warning of any kind. The `vm.overcommit_memory` warning seen on the CachyOS
+host comes from the host kernel rather than the container, so it is
+environment-specific; set `vm.overcommit_memory=1` on any host that runs
+this for real.
+
+**Conclusion.** Acceptable for the prototype as it stands. Two changes belong
+to a production deployment rather than to now: a builder image with GCC 12.3
+or newer, and the host overcommit setting.
+
 ### A bug this found
 
 Writing the router tests surfaced a live failure. `_submit` wrote the Redis
@@ -441,9 +475,9 @@ not load.
 3. Bulge and non-NGG PAM support in the engine. Deferred, but it is what caps
    recall: 7.9% of CHANGE-seq positives and 56.0% of GUIDE-seq positives are
    reachable, and every recall figure above sits under that ceiling.
-4. Confirm the delivery reference and review the GCC and Redis warnings before
-   any production deployment. The worker builder uses GCC 12.2, below the 12.3
-   SeqAn3 recommends; the Redis overcommit warning is host-specific.
+4. Before a production deployment: a builder image with GCC 12.3 or newer,
+   and `vm.overcommit_memory=1` on the host. The reference and the warnings
+   were reviewed; see "Delivery reference and deployment warnings" above.
 5. Surface the accessibility track in the interface, as context rather than as
    a score.
 

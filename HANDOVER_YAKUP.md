@@ -262,8 +262,11 @@ constantly, against roughly 50 MB for onnxruntime plus a 284 KB model.
    the reason to keep it visible is the size of what it costs: the engine
    reaches 7.9% of CHANGE-seq positives and 56.0% of GUIDE-seq positives, so
    every recall figure in the reports sits under that ceiling.
-3. Confirm reference scope and review the non-fatal GCC/Redis deployment
-   warnings before production use.
+3. The reference scope and the GCC/Redis warnings are reviewed and recorded
+   in `CURRENT_PROJECT_REPORT2.md`. Two things are left for a production
+   deployment rather than now: a builder base with GCC 12.3 or newer -- the
+   current `python:3.11-bookworm` ships 12.2, which SeqAn3 warns about -- and
+   `vm.overcommit_memory=1` on the host.
 4. For stronger model evidence, rerun evaluation with test guides excluded
    from training and expand the independent held-out guide set.
 5. Consider dependency lockfiles for the full transitive package set; direct
