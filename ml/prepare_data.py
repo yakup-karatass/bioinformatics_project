@@ -17,11 +17,14 @@ MIT and CFD are computed for every row from worker/scoring.py, so the model
 can be compared against both baselines on identical rows.
 
     python3 ml/prepare_data.py ~/crispr_data
+    python3 ml/prepare_data.py ~/crispr_data --exclude-test-guides
 
-Writes ml/data/{train,val,test}.npz plus a summary.json.
+Writes {train,val,test}.npz plus a summary.json into ml/data, or into
+ml/data_strict when the test set's guides are withheld from training.
 """
 from __future__ import annotations
 
+import argparse
 import json
 import sys
 from pathlib import Path
@@ -94,11 +97,11 @@ def load_reachable(path: Path, name: str) -> pd.DataFrame:
         )
         if mask.any():
             kept.append(chunk.loc[mask].copy())
-        print(f"  {name}: {total:,} satir tarandi", end="\r", flush=True)
+        print(f"  {name}: {total:,} rows scanned", end="\r", flush=True)
 
     print(" " * 50, end="\r")
     frame = pd.concat(kept, ignore_index=True) if kept else pd.DataFrame(columns=USECOLS)
-    print(f"  {name}: {total:,} satirdan {len(frame):,} tanesi motorun kapsaminda")
+    print(f"  {name}: {len(frame):,} of {total:,} rows are within the engine's reach")
     return frame
 
 
@@ -116,7 +119,7 @@ def encode(frame: pd.DataFrame) -> np.ndarray:
     guide_index = lookup[guide_codes.view(np.uint8)]
     target_index = lookup[target_codes.view(np.uint8)]
     if (guide_index < 0).any() or (target_index < 0).any():
-        raise ValueError("kodlanamayan baz bulundu; filtre kacirmis")
+        raise ValueError("unencodable base; the row filter missed something")
 
     pair = guide_index.astype(np.int32) * 4 + target_index.astype(np.int32)
     encoded = np.zeros((len(frame), SPACER_LENGTH, PAIR_CHANNELS), dtype=np.float32)
@@ -167,32 +170,62 @@ def save(path: Path, frame: pd.DataFrame, encoded: np.ndarray) -> dict:
         "guides": int(frame[SG_RNA].nunique()),
         "file_mb": round(path.stat().st_size / 1e6, 1),
     }
-    print(f"  {path.name}: {summary['rows']:,} satir, {positives:,} pozitif "
-          f"({summary['positive_rate']:.1%}), {summary['guides']} rehber, "
+    print(f"  {path.name}: {summary['rows']:,} rows, {positives:,} positive "
+          f"({summary['positive_rate']:.1%}), {summary['guides']} guides, "
           f"{summary['file_mb']} MB")
     return summary
 
 
 def main() -> int:
-    if len(sys.argv) != 2:
-        print(__doc__)
-        return 2
-    root = Path(sys.argv[1]).expanduser() / "files" / "datasets"
+    parser = argparse.ArgumentParser(
+        description="Encode the reachable CRISPR-Bulge rows for training.")
+    parser.add_argument("root", help="CRISPR-Bulge checkout, e.g. ~/crispr_data")
+    parser.add_argument(
+        "--exclude-test-guides", action="store_true",
+        help="Withhold every GUIDE-seq test guide from CHANGE-seq training and "
+             "validation. The default run leaves them in, which measures "
+             "cross-assay generalisation; this measures generalisation to "
+             "guides the model has never seen, which is what a comparison "
+             "against MIT and CFD needs to be fair.")
+    parser.add_argument(
+        "--out-dir", default=None,
+        help="Where to write the arrays. Defaults to ml/data, or ml/data_strict "
+             "with --exclude-test-guides, so a strict run cannot overwrite the "
+             "evaluation already reported.")
+    args = parser.parse_args()
+
+    root = Path(args.root).expanduser() / "files" / "datasets"
     if not root.exists():
-        print(f"datasets klasoru bulunamadi: {root}")
+        print(f"datasets folder not found: {root}", file=sys.stderr)
         return 1
 
-    out_dir = REPO_ROOT / "ml" / "data"
+    default = "data_strict" if args.exclude_test_guides else "data"
+    out_dir = Path(args.out_dir).expanduser() if args.out_dir else REPO_ROOT / "ml" / default
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    print("CHANGE-seq okunuyor (egitim + dogrulama)")
+    print("reading CHANGE-seq (training + validation)")
     train_all = load_reachable(root / TRAIN_CSV, "CHANGEseq")
-    print("GUIDE-seq okunuyor (bagimsiz test)")
+    print("reading GUIDE-seq (independent test)")
     test = load_reachable(root / TEST_CSV, "GUIDEseq")
 
     if train_all.empty or test.empty:
-        print("filtre sonrasi veri kalmadi; durduruldu")
+        print("nothing left after filtering; stopped", file=sys.stderr)
         return 1
+
+    test_guides = set(test[SG_RNA].unique())
+    withheld = 0
+    if args.exclude_test_guides:
+        before_rows = len(train_all)
+        before_guides = train_all[SG_RNA].nunique()
+        train_all = train_all.loc[~train_all[SG_RNA].isin(test_guides)].copy()
+        withheld = before_guides - train_all[SG_RNA].nunique()
+        print(f"\nwithheld {withheld} of {before_guides} CHANGE-seq guides "
+              f"because they appear in the test set")
+        print(f"  training rows {before_rows:,} -> {len(train_all):,}")
+        if train_all.empty:
+            print("every training guide was in the test set; stopped",
+                  file=sys.stderr)
+            return 1
 
     # Split by guide, never by row: the same guide in train and validation
     # would let the model memorise the guide instead of learning the rule.
@@ -204,9 +237,9 @@ def main() -> int:
     is_val = train_all[SG_RNA].isin(val_guides)
     train, val = train_all.loc[~is_val].copy(), train_all.loc[is_val].copy()
 
-    shared = sorted(set(test[SG_RNA].unique()) & set(train_all[SG_RNA].unique()))
+    shared = sorted(test_guides & set(train_all[SG_RNA].unique()))
 
-    print("\nkodlaniyor ve yaziliyor")
+    print("\nencoding and writing")
     summary = {
         "source": "CRISPR-Bulge (Yaish & Orenstein 2024), CHANGE-seq + GUIDE-seq",
         "filter": "0 bulge, <=4 mismatches, NGG PAM, 23-nt alignment, ACGT only",
@@ -214,6 +247,8 @@ def main() -> int:
         "encoding": "20 positions x 16 (guide base, target base) pair one-hot",
         "seed": SEED,
         "splits": {},
+        "test_guides_excluded_from_training": bool(args.exclude_test_guides),
+        "training_guides_withheld": int(withheld),
         "guides_shared_between_train_and_test": len(shared),
     }
     for name, frame in (("train", train), ("val", val), ("test", test)):
@@ -221,12 +256,16 @@ def main() -> int:
 
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2))
 
-    print(f"\nyazildi: {out_dir}")
+    print(f"\nwritten: {out_dir}")
     if shared:
-        print(f"\nDIKKAT: {len(shared)} rehber hem CHANGE-seq hem GUIDE-seq'te var.")
-        print("Test seti farkli bir deneysel yontemden geliyor, ama ayni rehberleri")
-        print("iceriyor. Raporda belirt; istersen bu rehberleri egitimden cikarip")
-        print("daha kati bir degerlendirme de yapabilirsin.")
+        print(f"\nNOTE: {len(shared)} guides appear in both CHANGE-seq and "
+              "GUIDE-seq.")
+        print("The test set is a different assay, but it is not a different set of")
+        print("guides, so this measures cross-assay generalisation rather than")
+        print("generalisation to unseen guides. Re-run with --exclude-test-guides")
+        print("for the stricter comparison.")
+    else:
+        print("\nno guide appears in both training and test")
     return 0
 
 

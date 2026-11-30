@@ -16,3 +16,6 @@ __pycache__/
 ml/data/
 # ENCODE tracks, ~1 GB each
 ml/encode/
+
+# Strict-split arrays, regenerable with --exclude-test-guides
+ml/data_strict/

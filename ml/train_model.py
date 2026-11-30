@@ -12,7 +12,10 @@ MIT and CFD were computed per row in ml/prepare_data.py.
     python3 ml/train_model.py                 # train, evaluate, save
     python3 ml/train_model.py --baseline-only # just the MIT/CFD numbers
 
-Writes ml/models/offtarget.pt and ml/models/report.json.
+Writes ml/models/offtarget.pt and ml/models/report.json.  --data-dir and
+--model-dir point both at another pair of directories, which is how the
+strict run (ml/data_strict) is trained and reported without overwriting the
+evaluation already published.
 """
 from __future__ import annotations
 
@@ -39,7 +42,7 @@ SEED = 10
 def load(split: str) -> dict:
     path = DATA_DIR / f"{split}.npz"
     if not path.exists():
-        raise SystemExit(f"{path} yok -- once ml/prepare_data.py calistir")
+        raise SystemExit(f"{path} not found -- run ml/prepare_data.py first")
     data = np.load(path, allow_pickle=True)
     return {key: data[key] for key in data.files}
 
@@ -50,7 +53,7 @@ def evaluate_scores(name: str, y_true: np.ndarray, scores: np.ndarray) -> dict:
     auroc = float(roc_auc_score(y_true, scores))
     baseline = float(y_true.mean())
     print(f"  {name:<25} AUPRC {auprc:.4f}   AUROC {auroc:.4f}"
-          f"   (sansa gore {auprc / baseline:.1f}x)")
+          f"   ({auprc / baseline:.1f}x chance)")
     return {"auprc": round(auprc, 4), "auroc": round(auroc, 4)}
 
 
@@ -100,6 +103,12 @@ def main() -> int:
     parser.add_argument("--lr", type=float, default=1e-3)
     parser.add_argument("--patience", type=int, default=8)
     parser.add_argument("--baseline-only", action="store_true")
+    parser.add_argument("--data-dir", default=None,
+                        help="Directory holding train/val/test.npz "
+                             "(default: ml/data).")
+    parser.add_argument("--model-dir", default=None,
+                        help="Where the checkpoint and report are written "
+                             "(default: ml/models).")
     parser.add_argument(
         "--shuffle-labels", action="store_true",
         help="Control: destroy the signal by permuting the training labels. "
@@ -107,22 +116,29 @@ def main() -> int:
              "the architecture, not from biology.")
     args = parser.parse_args()
 
+    global DATA_DIR, MODEL_DIR
+    if args.data_dir:
+        DATA_DIR = Path(args.data_dir).expanduser()
+    if args.model_dir:
+        MODEL_DIR = Path(args.model_dir).expanduser()
+    print(f"data: {DATA_DIR}\nmodels: {MODEL_DIR}\n")
+
     torch.manual_seed(SEED)
     np.random.seed(SEED)
 
     train, val, test = load("train"), load("val"), load("test")
-    for name, split in (("egitim", train), ("dogrulama", val), ("test", test)):
+    for name, split in (("train", train), ("validation", val), ("test", test)):
         positives = int(split["y"].sum())
-        print(f"{name:<10} {len(split['y']):>7,} satir, {positives:>6,} pozitif "
+        print(f"{name:<10} {len(split['y']):>7,} rows, {positives:>6,} positive "
               f"({positives / len(split['y']):.1%})")
 
-    print("\nBASELINE (test seti)")
+    print("\nBASELINES (test set)")
     report = {"baselines": {}, "test_positive_rate": round(float(test["y"].mean()), 4)}
     report["baselines"]["CFD"] = evaluate_scores("CFD (Doench 2016)", test["y"], test["cfd"])
     report["baselines"]["MIT"] = evaluate_scores("MIT (Hsu 2013)", test["y"], test["mit"])
     # Fewer mismatches should mean more risk, so the count is negated.
     report["baselines"]["mismatch_count"] = evaluate_scores(
-        "sadece uyumsuzluk sayisi", test["y"], -test["mismatches"].astype(float))
+        "mismatch count alone", test["y"], -test["mismatches"].astype(float))
 
     if args.baseline_only:
         return 0
@@ -131,7 +147,7 @@ def main() -> int:
     if args.shuffle_labels:
         rng = np.random.default_rng(SEED)
         train_labels = rng.permutation(train_labels)
-        print("\nKONTROL: egitim etiketleri karistirildi (sinyal yok)")
+        print("\nCONTROL: training labels permuted (no signal left)")
 
     x_train = torch.from_numpy(train["X"])
     y_train = torch.from_numpy(train_labels)
@@ -140,7 +156,7 @@ def main() -> int:
     x_test = torch.from_numpy(test["X"])
 
     model = OffTargetNet()
-    print(f"\nmodel parametresi: {count_parameters(model):,}")
+    print(f"\nmodel parameters: {count_parameters(model):,}")
 
     optimizer = torch.optim.Adam(model.parameters(), lr=args.lr, weight_decay=1e-5)
     criterion = nn.BCEWithLogitsLoss()
@@ -155,7 +171,7 @@ def main() -> int:
     best_epoch = 0
     started = time.perf_counter()
 
-    print(f"\n{'epoch':>5} {'egitim':>9} {'dogrulama':>10} {'val AUPRC':>10}")
+    print(f"\n{'epoch':>5} {'train':>9} {'val loss':>10} {'val AUPRC':>10}")
     for epoch in range(1, args.epochs + 1):
         train_loss = run_epoch(model, train_loader, criterion, optimizer)
         val_loss = run_epoch(model, val_loader, criterion, None)
@@ -164,18 +180,18 @@ def main() -> int:
         if val_auprc > best_auprc:
             best_auprc, best_epoch = val_auprc, epoch
             torch.save(model.state_dict(), checkpoint)
-            marker = "  <- kaydedildi"
+            marker = "  <- saved"
         print(f"{epoch:>5} {train_loss:>9.4f} {val_loss:>10.4f} {val_auprc:>10.4f}{marker}")
         if epoch - best_epoch >= args.patience:
-            print(f"\n{args.patience} epoch boyunca iyilesme yok, duruldu")
+            print(f"\nno improvement for {args.patience} epochs, stopped")
             break
 
     elapsed = time.perf_counter() - started
-    print(f"\nen iyi epoch {best_epoch} (val AUPRC {best_auprc:.4f}), "
-          f"sure {elapsed:.0f} s")
+    print(f"\nbest epoch {best_epoch} (val AUPRC {best_auprc:.4f}), "
+          f"{elapsed:.0f} s")
 
     model.load_state_dict(torch.load(checkpoint))
-    print("\nMODEL (test seti)")
+    print("\nMODEL (test set)")
     report["model"] = evaluate_scores("CNN-BiLSTM+attention", test["y"], predict(model, x_test))
     report["best_epoch"] = best_epoch
     report["val_auprc"] = round(best_auprc, 4)
@@ -187,16 +203,17 @@ def main() -> int:
 
     cfd_auprc = report["baselines"]["CFD"]["auprc"]
     delta = report["model"]["auprc"] - cfd_auprc
-    verdict = "CFD'yi geciyor" if delta > 0 else "CFD'nin altinda"
-    print(f"\nCFD'ye gore fark: {delta:+.4f} AUPRC -> {verdict}")
+    verdict = "above CFD" if delta > 0 else "below CFD"
+    print(f"\ndifference against CFD: {delta:+.4f} AUPRC -> {verdict}")
+    print("a point estimate; ml/compare_scorers.py puts an interval on it")
 
     attention = report["mean_attention_by_position"]
     peak = int(np.argmax(attention)) + 1
-    print(f"\nen yuksek dikkat pozisyonu: {peak}/20 (PAM'a yakin uc = 20)")
+    print(f"\npeak attention position: {peak}/20 (PAM-proximal end = 20)")
     five_prime = float(np.mean(attention[:10]))
     three_prime = float(np.mean(attention[10:]))
     report["attention_3prime_over_5prime"] = round(three_prime / five_prime, 3)
-    print(f"3' / 5' dikkat orani: {three_prime / five_prime:.2f}x")
+    print(f"3' / 5' attention ratio: {three_prime / five_prime:.2f}x")
 
     # Does the learned profile agree with the independently measured MIT
     # position weights?  Rank correlation, because only the ordering is
@@ -208,10 +225,10 @@ def main() -> int:
     rho, pvalue = spearmanr(attention, scoring.MIT_POSITION_PENALTIES)
     report["attention_vs_mit_spearman"] = {"rho": round(float(rho), 3),
                                            "p": float(pvalue)}
-    print(f"attention <-> MIT agirliklari: Spearman r={rho:.3f}  p={pvalue:.2e}")
+    print(f"attention vs MIT weights: Spearman r={rho:.3f}  p={pvalue:.2e}")
 
     (MODEL_DIR / f"report{suffix}.json").write_text(json.dumps(report, indent=2))
-    print(f"\nyazildi: {checkpoint} ve {MODEL_DIR / f'report{suffix}.json'}")
+    print(f"\nwritten: {checkpoint} and {MODEL_DIR / f'report{suffix}.json'}")
     return 0
 
 

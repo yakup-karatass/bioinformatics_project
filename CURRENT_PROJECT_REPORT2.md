@@ -113,13 +113,21 @@ On the GUIDE-seq test set:
 | CFD (Doench et al. 2016) | **0.4331** | 0.8709 |
 | CNN-BiLSTM + attention | 0.4310 | **0.9013** |
 
-Resampling guides (2,000 draws, `ml/compare_scorers.py`) settles what can be
-claimed from this table: **CFD and the model both beat MIT on AUROC**, with
-intervals excluding zero (+0.0589, p = 0.023 and +0.0899, p < 0.001).
-**Neither beats the other**, on either metric: the AUROC difference between
-them is +0.0310 [-0.0011, +0.0613] and the AUPRC difference is
-+0.0138 [-0.1259, +0.1420], which even changes sign between the sample and
-its resamples.
+Those figures come from a split in which all 58 test guides also appear in
+training under the other assay. Retraining with them withheld -- 42 training
+guides instead of 88 -- drops the model to AUPRC 0.3733 and AUROC 0.8862.
+
+Resampling guides (2,000 draws, `ml/compare_scorers.py`) then settles what
+can be claimed. **The model and CFD each beat MIT on AUROC**, with intervals
+excluding zero on either split. **Neither beats the other**: on the strict
+split the AUROC difference between them is +0.0152 [-0.0179, +0.0450]
+(p = 0.357) and the AUPRC difference is -0.0449 (p = 0.668). The model's
+AUPRC lands on MIT's (0.3733 against 0.3735).
+
+The reversal worth noting: correlation with the off-target burden GUIDE-seq
+measured per guide puts the model best of the three with the shared guides in
+training (0.666) and worst without them (0.518), while MIT and CFD do not
+move. Full tables in `ML_PIPELINE_REPORT.md`.
 
 The model's AUPRC interval is also the widest, [0.3207, 0.5784] against CFD's
 [0.3717, 0.4965]: it reaches the same central value less reliably across
@@ -427,9 +435,9 @@ not load.
 1. Decide whether Redis TTL-only job history is acceptable; if not, implement
    durable storage and test restart and expiry behaviour. The oldest open
    item, and a decision before it is an implementation.
-2. A stricter evaluation excluding the guides shared between training and
-   test, followed by a larger independent test set. Until this is done, no
-   model-versus-baseline comparison here is a fair one.
+2. More guides on both sides. The strict evaluation is done, but it trains on
+   42 guides and tests on 58, so every interval stays wide and the drop
+   cannot be split between fairness and sample size.
 3. Bulge and non-NGG PAM support in the engine. Deferred, but it is what caps
    recall: 7.9% of CHANGE-seq positives and 56.0% of GUIDE-seq positives are
    reachable, and every recall figure above sits under that ceiling.

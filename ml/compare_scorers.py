@@ -24,8 +24,10 @@ and produce intervals several times too narrow.
 
     ~/mlenv/bin/python ml/compare_scorers.py
     ~/mlenv/bin/python ml/compare_scorers.py --bootstrap 5000
+    ~/mlenv/bin/python ml/compare_scorers.py \
+        --data-dir ml/data_strict --model-dir ml/models_strict
 
-Writes ml/models/scorer_comparison.json.
+Writes scorer_comparison.json beside the checkpoint it evaluated.
 """
 from __future__ import annotations
 
@@ -45,6 +47,7 @@ from model import OffTargetNet  # noqa: E402
 DATA = HERE / "data" / "test.npz"
 CHECKPOINT = HERE / "models" / "offtarget.pt"
 OUTPUT = HERE / "models" / "scorer_comparison.json"
+
 SEED = 10
 
 
@@ -196,7 +199,21 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bootstrap", type=int, default=2000,
                         help="resampling draws (default 2000)")
+    parser.add_argument("--data-dir", default=None,
+                        help="Directory holding test.npz (default: ml/data).")
+    parser.add_argument("--model-dir", default=None,
+                        help="Directory holding offtarget.pt; the report is "
+                             "written here too (default: ml/models).")
     args = parser.parse_args()
+
+    global DATA, CHECKPOINT, OUTPUT
+    if args.data_dir:
+        DATA = Path(args.data_dir).expanduser() / "test.npz"
+    if args.model_dir:
+        model_dir = Path(args.model_dir).expanduser()
+        CHECKPOINT = model_dir / "offtarget.pt"
+        OUTPUT = model_dir / "scorer_comparison.json"
+    print(f"data: {DATA}\nmodel: {CHECKPOINT}\n")
 
     rng = np.random.default_rng(SEED)
     data = load_test()
@@ -285,13 +302,34 @@ def main() -> int:
                     if "lo" in stat else "")
             print(f"    {name:>6} rho = {stat['rho']:+.3f}{band}  p = {stat['p']:.4g}")
 
+    # What the run actually did, rather than what was true when this was
+    # written: ml/data and ml/data_strict differ precisely in whether the
+    # model was allowed to see the test set's guides.
+    shared = None
+    try:
+        shared = json.loads((DATA.parent / "summary.json").read_text()).get(
+            "guides_shared_between_train_and_test")
+    except (OSError, ValueError, AttributeError):
+        pass
+    report["test_guides_in_training"] = shared
+
+    if shared is None:
+        overlap = ("whether any test guide appears in training is not recorded "
+                   "beside this test set")
+    elif shared:
+        overlap = (f"{shared} of these test guides also appear in training, so "
+                   "the model -- unlike MIT and CFD -- has seen them under "
+                   "another assay")
+    else:
+        overlap = ("no test guide appears in training, so this compares the "
+                   "scorers on guides the model has never seen")
+
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
     OUTPUT.write_text(json.dumps(report, indent=2))
     print(f"\nwritten: {OUTPUT}")
-    print("\nSites here are the reachable CRISPR-Bulge candidates per guide, not "
-          "a genome-wide scan, and\nthe 58 test guides also appear in training. "
-          "These are associations on one assay, not\na validation of guide "
-          "selection in general.")
+    print(f"\nSites here are the reachable CRISPR-Bulge candidates per guide, not "
+          f"a genome-wide scan, and\n{overlap}. These are associations on one "
+          f"assay, not a validation of guide\nselection in general.")
     return 0
 
 

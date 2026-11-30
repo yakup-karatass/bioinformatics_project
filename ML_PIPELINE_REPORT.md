@@ -329,25 +329,93 @@ than reproduce what the interface computes after a batch scan. 58 guides, one
 assay, one cell type. The correlations are associations, not a validation of
 guide selection in general.
 
+### The same comparison without the shared guides
+
+Everything above comes from the split in which all 58 test guides also appear
+in training under the other assay. `ml/prepare_data.py --exclude-test-guides`
+withholds them: 58 of 110 CHANGE-seq guides are dropped, leaving 42 training
+and 10 validation guides, 17,611 training rows against 26,725. The test set is
+unchanged, so the baselines are identical and only the model differs.
+
+| Scorer | AUPRC | 95% CI | AUROC | 95% CI |
+| --- | ---: | --- | ---: | --- |
+| MIT | 0.3735 | [0.3375, 0.4390] | 0.8081 | [0.7855, 0.8575] |
+| CFD | 0.4331 | [0.3717, 0.4965] | 0.8709 | [0.8499, 0.8888] |
+| CNN-BiLSTM, shared guides in training | 0.4310 | [0.3207, 0.5784] | 0.9013 | [0.8728, 0.9273] |
+| **CNN-BiLSTM, shared guides withheld** | **0.3733** | [0.2746, 0.5197] | **0.8862** | [0.8561, 0.9137] |
+
+The model's AUPRC falls from 0.4310 to 0.3733 -- from level with CFD to level
+with MIT (0.3735). Its AUROC falls from 0.9013 to 0.8862.
+
+| Comparison | Metric | Shared guides in training | Shared guides withheld |
+| --- | --- | --- | --- |
+| model - CFD | AUROC | +0.0310, p = 0.066 | +0.0152, p = 0.357 |
+| model - CFD | AUPRC | +0.0138, p = 0.954 | -0.0449, p = 0.668 |
+| **model - MIT** | AUROC | +0.0899, p < 0.001 | **+0.0741, p < 0.001** |
+
+What survives the strict split: **the model beats MIT on AUROC**, with an
+interval that excludes zero either way round. What does not: any reading in
+which the model matched CFD. The AUROC difference between them was the one
+comparison that came close before (p = 0.066); it is now nowhere near
+(p = 0.357).
+
+### The direction that reverses
+
+The clearest evidence that the overlap was doing the work is in the
+correlation with what GUIDE-seq actually measured per guide:
+
+| Risk measure | Shared guides in training | Shared guides withheld |
+| --- | ---: | ---: |
+| MIT specificity | +0.622 | +0.622 |
+| Worst CFD | +0.564 | +0.564 |
+| Worst model | **+0.666** | **+0.518** |
+
+MIT and CFD do not move, because nothing about them changed. The model goes
+from the best of the three at tracking measured burden to the worst. The
+intervals overlap in both columns, so neither ordering is established on its
+own -- but a reversal of that size, from a change that affects only the model,
+is what contamination looks like.
+
+Guide-level agreement moves the same way: MIT against the model falls from
+rho 0.536 to 0.441, while MIT against CFD stays at 0.652.
+
+Attention survives, weaker. The peak stays at position 19, the 3'/5' ratio
+falls from 1.45x to 1.20x, and the correlation with MIT position penalties
+from r = 0.892 (p = 1.2e-07) to r = 0.471 (p = 0.036). Still positive, still
+significant, on half the training guides.
+
+### Which number to quote
+
+The strict split is the fair comparison against MIT and CFD, because neither
+baseline had any opportunity to learn from these guides. The original split
+measures something real too -- whether a model trained on in-vitro data
+transfers to the same guides measured in cells -- but it cannot be used to
+rank the model against a published scorer. Both are reported here for that
+reason; `ml/models_strict/` holds the strict checkpoint and its intervals.
+
 ## 6. Summary of what can be claimed
 
 1. CFD is implemented correctly and verified against the reference on 50,000
    random triples.
-2. A sequence-only neural network, trained on 27k rows in 38 seconds, reaches
-   the same discrimination as CFD. Both beat MIT on AUROC with intervals that
-   exclude zero. **Neither beats the other**, on either metric, once guides
-   are resampled -- and the model's AUPRC is the less stable of the two.
-3. Its attention recovers the seed region unsupervised, correlating with
-   experimentally measured weights at r = 0.892, with a clean permutation
-   control.
-4. Ranking guides by any of the three measures correlates with the off-target
-   burden GUIDE-seq actually measured (rho 0.55 to 0.67, all significant).
-   The three agree with each other moderately (rho 0.52 to 0.65) but pick
+2. A sequence-only neural network **beats MIT on AUROC**, by +0.0741 with an
+   interval excluding zero, and does so on guides it has never seen. Trained
+   on 17.6k rows in under a minute.
+3. It does **not** beat CFD. On the split where the test guides were also in
+   training it looked level with CFD on AUPRC; withholding them drops it to
+   MIT's level (0.3733 against 0.3735), and no comparison between the model
+   and CFD is significant on either metric.
+4. Its attention recovers the seed region unsupervised, correlating with
+   experimentally measured weights at r = 0.892 with a clean permutation
+   control, and at r = 0.471 (p = 0.036) when trained without the shared
+   guides.
+5. Ranking guides by any of the three measures correlates with the off-target
+   burden GUIDE-seq actually measured (rho 0.52 to 0.62 on the strict split,
+   all significant). The three agree with each other moderately but pick
    different guides at the risky extreme.
-5. Chromatin accessibility is associated with cellular off-target activity
+6. Chromatin accessibility is associated with cellular off-target activity
    (p = 3.1e-09) with an in-vitro null control, and the association is
    confined to weak-binding sites as the literature predicts.
-6. That association does **not** translate into better ranking under the
+7. That association does **not** translate into better ranking under the
    combination methods tested.
 
 ## 7. Limitations
@@ -355,11 +423,15 @@ guide selection in general.
 - The engine reaches only 7.9% of CHANGE-seq positives and 56.0% of GUIDE-seq
   positives. Bulge and non-NGG PAM support would raise this ceiling; neither
   is implemented.
-- Test guides all appear in training (different assay, same guides). This
-  biases every model-versus-baseline comparison in the model's favour,
-  including the correlation with measured burden in section 5.
-- No comparison between CFD and the model is statistically established. Only
-  their advantage over MIT on AUROC is.
+- The headline split has all 58 test guides in training under the other
+  assay. Section 5 quantifies what that was worth: AUPRC 0.4310 against
+  0.3733, and the correlation with measured burden 0.666 against 0.518.
+  Quote the strict numbers when comparing against MIT or CFD.
+- No comparison between CFD and the model is statistically established, on
+  either split. Only the model's and CFD's advantage over MIT on AUROC is.
+- The strict split trains on 42 guides. Some of the drop is the fair
+  comparison and some is simply less data; the two cannot be separated
+  without more guides.
 - Model probabilities are uncalibrated for the test prevalence.
 - The accessibility tracks match the cell lineage but not the donors or the
   exact activation protocol of the CRISPR experiments.
@@ -390,6 +462,13 @@ python3 ml/prepare_data.py ~/crispr_data        # -> ml/data/*.npz
 .venv-ml/bin/python ml/add_accessibility.py ml/encode/ENCFF093FUQ.bigWig
 .venv-ml/bin/python ml/compare_scorers.py          # intervals and agreement
 .venv-ml/bin/python ml/export_onnx.py              # -> worker/offtarget.onnx
+
+# strict evaluation: the test set's guides withheld from training
+python3 ml/prepare_data.py ~/crispr_data --exclude-test-guides
+.venv-ml/bin/python ml/train_model.py \
+    --data-dir ml/data_strict --model-dir ml/models_strict
+.venv-ml/bin/python ml/compare_scorers.py \
+    --data-dir ml/data_strict --model-dir ml/models_strict
 ```
 
 `ml/data/` and `ml/encode/` are not in Git: the npz files are regenerable and
@@ -397,11 +476,13 @@ the bigWig tracks are ~1 GB each.
 
 ## 9. Next steps
 
-- A stricter evaluation excluding the guides shared between train and test.
-  This is now the most valuable open item: it is what would make the
-  model-versus-baseline comparison fair, and section 5 cannot be read as a
-  fair comparison until it is done.
-- More test guides. Every interval in section 5 is wide because there are 58
-  of them; no amount of care in the analysis fixes that.
+- More guides, on both sides. Every interval is wide because the test set has
+  58 guides, and the strict split now trains on 42; no amount of care in the
+  analysis fixes either.
+- A model that earns its place. On the strict split the network matches MIT
+  and loses to CFD, so the case for it is currently the AUROC margin over MIT
+  and the inspectable attention, not better ranking. Feeding CFD in as an
+  input feature, rather than treating it only as a baseline, is the obvious
+  next attempt.
 - Optionally, feeding CFD to the network as an input feature rather than
   treating it only as a baseline.
