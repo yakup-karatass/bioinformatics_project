@@ -320,6 +320,13 @@ Added since:
 - Guide-level resampling (2,000 draws) put confidence intervals on every
   AUPRC and AUROC figure and on their paired differences, replacing point
   estimates that had been reported without them.
+- The interface was run end to end on Windows/WSL: gene lookup, candidate
+  table, IGV tracks, single and batch scans, column sorting, CSV, the
+  chromosome map and the attention panel.
+- The engine returns no duplicate hits. The toy ground-truth test could not
+  have shown this, because it compares hits as a set; across the ten top HBB
+  candidates at four mismatches on chr22 there were 39 hits and 39 distinct
+  (chrom, start, strand) triples.
 - The Ensembl and UCSC paths were run against each other on HBB: same locus,
   same three exons, same 121 candidates with identical cut sites. The
   coordinate conversion was checked against a known value rather than for
@@ -389,6 +396,9 @@ not load.
   figure is capped by this.
 - Full GRCh38 indexing needs more than 100 GB peak RAM. chr22 is the local
   validation target, so every genome-wide number in this report is chr22-wide.
+  The response carries `searched_contigs` and the chromosome map fades what
+  the index does not cover, so a guide is never shown as clean on a contig
+  that was never searched -- but the limit itself remains.
 - All 58 GUIDE-seq test guides also appear in CHANGE-seq training. The test
   measures cross-assay generalisation, not generalisation to unseen guides.
 - Model probabilities are uncalibrated: 47.5% positive in training against
@@ -414,16 +424,20 @@ not load.
 
 ### Next work
 
-1. Persistent job storage (PostgreSQL or MinIO) -- the oldest open item.
-2. Büşra's Windows/WSL UI acceptance for gene design, batch submission and
-   result display; the live toy backend pipeline already passes on CachyOS.
-3. A stricter evaluation excluding the guides shared between training and
-   test, followed by a larger independent test set.
-4. Decide whether to implement persistent job storage beyond Redis TTLs.
-5. Confirm reference/deployment scope and review the GCC/Redis warnings before
-   production use.
-6. Optionally surface accessibility as context and add bulge/non-NGG PAM
-   support if those features become explicit requirements.
+1. Decide whether Redis TTL-only job history is acceptable; if not, implement
+   durable storage and test restart and expiry behaviour. The oldest open
+   item, and a decision before it is an implementation.
+2. A stricter evaluation excluding the guides shared between training and
+   test, followed by a larger independent test set. Until this is done, no
+   model-versus-baseline comparison here is a fair one.
+3. Bulge and non-NGG PAM support in the engine. Deferred, but it is what caps
+   recall: 7.9% of CHANGE-seq positives and 56.0% of GUIDE-seq positives are
+   reachable, and every recall figure above sits under that ceiling.
+4. Confirm the delivery reference and review the GCC and Redis warnings before
+   any production deployment. The worker builder uses GCC 12.2, below the 12.3
+   SeqAn3 recommends; the Redis overcommit warning is host-specific.
+5. Surface the accessibility track in the interface, as context rather than as
+   a score.
 
 For the latest dependency, backend reliability and verification details, see
 [`YAKUP_RELIABILITY_REPORT.md`](YAKUP_RELIABILITY_REPORT.md).

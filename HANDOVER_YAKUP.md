@@ -165,6 +165,8 @@ Added fields:
     "model_available": true,
     "mit_guide_specificity": 99.1684
   },
+  "index_id": "chr22",
+  "searched_contigs": ["22"],
   "hits": [{
     "target": "...", "mismatches": 2,
     "mit_score": 3.7095,
@@ -183,6 +185,11 @@ Added fields:
   literature scores.
 - `model_score` and `attention` are absent from every hit when the model is
   unavailable. Treat them as optional.
+- `index_id` echoes `CRISPR_INDEX_ID`. `searched_contigs` lists what the index
+  covers, from `CRISPR_INDEX_CONTIGS`, normalised to Ensembl naming (`22`, not
+  `chr22`); it is `null` when nothing is declared. The interface uses it to
+  fade chromosomes that were never searched, so that an empty lane is not read
+  as a clean one. A declaration contradicted by the hits is discarded.
 - `mit_score` is 0--100, `cfd_score` and `model_score` are 0--1. For all three,
   higher means higher predicted off-target activity.
 - `alignment` is `|` for a match and `X` for a mismatch, in guide 5'->3'
@@ -248,18 +255,21 @@ constantly, against roughly 50 MB for onnxruntime plus a 284 KB model.
 
 ## Recommended next work
 
-1. Verify the UI guide-design and result-display path on Büşra's Windows/WSL
-   setup. The API-to-ONNX toy scan has passed live on CachyOS.
-2. Decide whether to keep Redis TTL-only job history or implement durable
-   storage for audit/restart requirements.
+1. Decide whether to keep Redis TTL-only job history or implement durable
+   storage for audit/restart requirements. This is the one item where each of
+   us is waiting for the other; it needs a decision before it needs code.
+2. Bulge and non-NGG PAM support in the engine. Deferred as future work, and
+   the reason to keep it visible is the size of what it costs: the engine
+   reaches 7.9% of CHANGE-seq positives and 56.0% of GUIDE-seq positives, so
+   every recall figure in the reports sits under that ceiling.
 3. Confirm reference scope and review the non-fatal GCC/Redis deployment
    warnings before production use.
 4. For stronger model evidence, rerun evaluation with test guides excluded
    from training and expand the independent held-out guide set.
 5. Consider dependency lockfiles for the full transitive package set; direct
    requirements are pinned, but transitive resolution is not fully locked.
-6. Keep bulge/non-NGG PAM support and a richer UCSC annotation path as future
-   work unless they become explicit deliverable requirements.
+6. Treat a richer UCSC annotation path as future work unless it becomes an
+   explicit deliverable requirement.
 
 When Büşra completes her Windows/WSL UI check and any agreed storage work, she
 should commit and push those updates to `busra`. Yakup will review and bring

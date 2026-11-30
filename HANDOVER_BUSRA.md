@@ -30,10 +30,14 @@ Yakup's backend/scoring portion is complete in this branch:
 - The C++ SeqAn3 engine searches both strands for 20-nt SpCas9 targets with an
   NGG PAM and 0--4 substitutions.
 - FastAPI submits content-addressed Celery jobs and exposes status/SSE routes.
-- Worker results now include per-hit MIT scores (`mit_score`) plus aggregate
-  `scoring.mit_guide_specificity`.
+- Worker results originally carried per-hit MIT scores (`mit_score`) plus
+  aggregate `scoring.mit_guide_specificity`. Since then three scorers run on
+  every hit: MIT, CFD and the trained model, with `alignment`, `attention`,
+  `index_id` and `searched_contigs` alongside them. `HANDOVER_YAKUP.md` has
+  the current contract.
 - `tests/test_scoring.py` gives dependency-free regression coverage for the
-  scoring formulas and validation.
+  scoring formulas and validation. `tests/test_api_jobs.py` covers the job
+  lifecycle; the suite is 51 tests and needs no services running.
 - `scripts/setup_cachyos.sh` bootstraps CachyOS dependencies, the project-local
   Python 3.11 environment, SeqAn3, and the native build.
 

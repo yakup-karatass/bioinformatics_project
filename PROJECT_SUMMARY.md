@@ -55,16 +55,41 @@ bioinformatics_project/
 │   ├── Dockerfile                  # Slim Python 3.11 container
 │   └── app/
 │       ├── main.py                 # Lifespan context manager, Redis pool, Celery init
-│       ├── config.py               # Settings (Redis URLs, task queues, TTL)
+│       ├── config.py               # Settings (Redis URLs, queues, TTL, cache namespace)
 │       ├── schemas.py              # Pydantic v2 validation (GrnaQuery [0-4 mm], JobStatus)
-│       └── routers/
-│           └── grna.py             # 202 Accepted, SHA256 deduplication, SSE streaming
+│       ├── guide_design.py         # Gene symbol -> candidate guides (Ensembl, UCSC fallback)
+│       ├── routers/
+│       │   ├── grna.py             # 202 Accepted, SHA256 deduplication, SSE streaming
+│       │   └── design.py           # POST /design: gene symbol to ranked candidates
+│       └── static/
+│           └── index.html          # Single-page UI: IGV.js, batch scan, risk map, CSV
 ├── worker/                         # Celery Execution Layer
 │   ├── Dockerfile                  # Multi-stage Docker build (builds C++ engine -> worker)
-│   ├── celery_app.py               # Worker setup, @worker_ready index preloading
-│   └── tasks.py                    # `crispr.search_offtargets` task definition
+│   ├── celery_app.py               # Worker setup, @worker_ready index + model preloading
+│   ├── tasks.py                    # `crispr.search_offtargets` task definition
+│   ├── scoring.py                  # MIT and CFD per hit, aggregate guide specificity
+│   ├── cfd_table.json              # Versioned CFD weights (nbt.3437-CFD), not approximated
+│   ├── encoding.py                 # The one 20x16 encoder, shared by training and serving
+│   ├── model_runtime.py            # ONNX session, lazy load, degrades to MIT/CFD on failure
+│   └── offtarget.onnx(+.data,.json) # Exported model graph, weights and provenance
+├── ml/                             # Training & Analysis (not in production images)
+│   ├── inspect_data.py             # CRISPR-Bulge dataset composition
+│   ├── reachability.py             # What fraction of positives the engine can reach
+│   ├── prepare_data.py             # Reachable subset -> 20x16 encoded .npz splits
+│   ├── model.py                    # CNN-BiLSTM with additive attention (68,929 params)
+│   ├── train_model.py              # Training, evaluation, --shuffle-labels control
+│   ├── encode_setup.py             # ENCODE ATAC-seq track discovery and download
+│   ├── add_accessibility.py        # Chromatin accessibility join and evaluation
+│   ├── compare_scorers.py          # Guide-resampled confidence intervals and agreement
+│   ├── export_onnx.py              # Checkpoint -> ONNX, verified against PyTorch
+│   └── models/                     # Checkpoints and result JSON (data/ and encode/ are not)
+├── tests/                          # 51 tests, no services required
+│   ├── conftest.py                 # fakeredis + recording Celery stub fixtures
+│   ├── test_scoring.py             # MIT/CFD formulas and validation
+│   └── test_api_jobs.py            # Job lifecycle: dedup, retry, status, SSE, readiness
 └── scripts/                        # Development & Verification Scripts
     ├── prepare_fasta.py            # Generates synthetic toy.fa or downloads hg38 Chr22
+    ├── setup_cachyos.sh            # One-shot CachyOS bootstrap, build and validation
     └── test_engine.py              # Standalone Python test script for debugging .so & memory leaks
 ```
 
@@ -104,6 +129,24 @@ bioinformatics_project/
 - **Celery Worker (`worker/`):**
   - Configured with `--pool=threads` so worker threads share a single loaded memory instance of the multi-gigabyte FM-index.
   - Uses `@worker_ready.connect` signal to eagerly warm up the index at container boot, avoiding first-query latency.
+
+### E. Scoring Layer (`worker/scoring.py`, `worker/cfd_table.json`)
+- **MIT (Hsu et al. 2013)** verified against CRISPOR's `calcHitScore` on 20,000 random targets; maximum deviation 5e-5.
+- **CFD (Doench et al. 2016)** added from the reference lookup table in `crisporWebsite/CFD_Scoring` (240 mismatch weights, 16 PAM weights) rather than approximated. Verified against a port of `cfd-score-calculator.py` on 50,000 random triples; maximum deviation 5e-7. The table is a versioned data file so the response can state which one produced a score.
+- Each hit also carries an `alignment` string, and the response records `scoring_version` and `cfd_table_version`.
+
+### F. Off-Target Model (`ml/`, `worker/model_runtime.py`)
+- **Architecture:** two 1D convolutions, a bidirectional LSTM and additive attention over the 20 spacer positions; 68,929 parameters, deliberately small for a 27k-row training set.
+- **Data:** the reachable subset of the CRISPR-Bulge release -- bulges, >4 substitutions and non-NGG PAMs removed so training and production share one distribution. Train/validation split by sgRNA, tested on a different assay (GUIDE-seq).
+- **Serving:** exported to ONNX and run under onnxruntime, roughly 50 MB against about 2 GB for torch in an image that is rebuilt constantly. The export verifies itself against PyTorch and refuses to write a graph that disagrees. A missing or inconsistent graph degrades to MIT and CFD rather than failing the scan.
+- **Evidence and its limits:** CFD and the model each beat MIT on AUROC with intervals excluding zero; **neither beats the other** on either metric once guides are resampled. Attention recovers the seed region unsupervised (Spearman r = 0.892 against MIT position penalties, with a permutation control). All 58 test guides appear in training under another assay, so no model-versus-baseline comparison here is yet a fair one. Full numbers in `ML_PIPELINE_REPORT.md`.
+- **Chromatin accessibility** is associated with cellular off-target activity (1.26x, p = 3.1e-09, with an in-vitro null control) but did not improve ranking under any combination tested. Documented, not shipped.
+
+### G. Gene-to-Guides and Interface (`api/app/guide_design.py`, `api/app/static/index.html`)
+- **`POST /api/v1/grna/design`** resolves a gene symbol through the Ensembl REST API, takes the MANE Select transcript, and returns every NGG-PAM 20-mer in its exons with GC content, position along the transcript, a rule-based filter score and warnings. HBB returns 121 candidates. UCSC is a fallback when Ensembl cannot be reached, and the response names the source that answered.
+- **Single page served by the API itself** (no build step): candidate table, IGV.js browser, per-site off-target table with all three scores, CSV export.
+- **Batch scan** submits the shortlist through the existing batch endpoint and re-ranks the table by measured MIT specificity; every column sorts, because the three scorers disagree about which guide is risky.
+- **The page states what it does not know.** Unscanned and failed guides read as unknown rather than zero off-targets; the chromosome map fades contigs absent from the index so blank lanes are not mistaken for clean ones; the attention caption is generated from the result rather than asserting a fixed shape.
 
 ---
 

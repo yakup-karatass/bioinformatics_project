@@ -355,6 +355,9 @@ reference.
 | `attention` | 20 weights, one per spacer position, showing what the model used for this site. Absent with `model_score`. |
 | `mit_guide_specificity` | Aggregate 0--100 guide specificity; higher means more specific. |
 
+| `index_id` | The configured label of the index that was searched. |
+| `searched_contigs` | Contigs the index covers, or `null` if undeclared. A guide is only clean where the index looked. |
+
 The response also carries `scoring.models` (which scorers ran),
 `scoring.scoring_version`, `scoring.cfd_table_version` and
 `scoring.model_available`. The third scorer is labelled `(this project)`
