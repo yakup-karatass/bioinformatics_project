@@ -26,6 +26,11 @@ Büşra's scoring, model and interface portion is complete in branch `busra`:
 - `ml/compare_scorers.py` puts confidence intervals on every AUPRC and AUROC
   figure, resampling guides rather than rows, and measures how far the three
   scorers agree. Two claims in the earlier report did not survive it.
+- The evaluation was then repeated with the test set's guides withheld from
+  training (`ml/prepare_data.py --exclude-test-guides`, results in
+  `ml/models_strict/`). The model's parity with CFD does not survive it; its
+  margin over MIT on AUROC does. Section 5 of `ML_PIPELINE_REPORT.md` has
+  both splits side by side.
 - API job tests cover retries, duplicate requests, reference-aware cache IDs,
   readiness and bounded SSE. With scoring tests the suite has 51 passing tests.
 
@@ -110,6 +115,37 @@ The page is still `COPY`ed into the image, so nothing depends on the mount and
 a built image is self-contained. Without it, every text change in the
 interface needed a full API rebuild, and a stale page is served silently --
 which cost an hour before it was noticed.
+
+### `scripts/setup_cachyos.sh` -- the final validation step
+
+The script installed only `requirements.txt` into `.venv` and ended with
+`python -m unittest discover -s tests -v`. Once the API tests were added,
+`tests/` held a module that imports pytest at import time, so discovery
+raised `ImportError`, unittest exited non-zero, and `set -euo pipefail`
+killed the script at its last step -- which is to say that "what to run
+first" failed on a fresh checkout. Reproduced by blocking pytest from a run:
+exit code 1.
+
+It now installs `requirements-dev.txt` as well and runs the suite with
+pytest, which is what the suite is written for. Installing both manifests
+together is safe there because that venv is Python 3.11, the same interpreter
+the images use, and the four shared packages are pinned identically. The fix
+has not been run on CachyOS; it needs your clean-machine run to be confirmed.
+
+### `requirements.txt` -- test tooling moved out of the images
+
+`httpx2` and `pip-audit` were in the runtime manifest. Neither is imported at
+runtime -- `httpx2` is what the pinned Starlette `TestClient` needs, and
+`pip-audit` is an auditing tool -- so both were shipping inside the API and
+worker images. They are now in `requirements-dev.txt`. The audit still covers
+the runtime file from there:
+
+```bash
+.venv-test/bin/pip-audit -r requirements.txt
+```
+
+The header of `requirements.txt` also still said it covered tests, which is
+the same confusion that had broken `setup_cachyos.sh`.
 
 ## Operational details that are easy to miss
 
@@ -273,6 +309,14 @@ constantly, against roughly 50 MB for onnxruntime plus a 284 KB model.
    requirements are pinned, but transitive resolution is not fully locked.
 6. Treat a richer UCSC annotation path as future work unless it becomes an
    explicit deliverable requirement.
+7. Consider a `std::unique` after the existing sort in `Engine::search`. This
+   is insurance, not a bug report: across the ten top HBB candidates at four
+   mismatches on chr22 there were 39 hits and 39 distinct (chrom, start,
+   strand) triples, so nothing duplicates today. It is worth making
+   structural because the toy ground-truth test cannot catch a regression
+   here -- it compares hits as a set, so a repeated site still matches -- and
+   a duplicate would inflate `n_hits`, `hits_by_mismatch` and
+   `mit_guide_specificity` at once.
 
 When Büşra completes her Windows/WSL UI check and any agreed storage work, she
 should commit and push those updates to `busra`. Yakup will review and bring
@@ -295,19 +339,25 @@ Unchanged from your handover, plus:
 
 Unchanged from your handover, plus:
 
-- The model is trained on CHANGE-seq and tested on GUIDE-seq, and all 58 test
-  guides also appear in training. It measures cross-assay generalisation, not
-  generalisation to unseen guides.
+- The headline split trains on CHANGE-seq and tests on GUIDE-seq with all 58
+  test guides present in both, so it measures cross-assay generalisation
+  rather than generalisation to unseen guides. The strict split in
+  `ml/data_strict` withholds them; quote that one whenever the model is
+  compared against MIT or CFD.
 - Model output probabilities are not calibrated: training is 47.5% positive
   and the test set is 6.6%. Use them to rank, not as probabilities.
 - Resampling guides (`ml/compare_scorers.py`) settles what may be claimed:
-  CFD and the model each beat MIT on AUROC with intervals excluding zero, and
-  **neither beats the other** on either metric. Do not describe one as better
-  than the other. The model's AUPRC interval is also the widest of the four,
-  so it reaches CFD's central value less reliably across guides.
+  **the model and CFD each beat MIT on AUROC** with intervals excluding zero,
+  on both splits, and **neither beats the other** on either metric. On the
+  strict split the model's AUPRC is 0.3733 against MIT's 0.3735 and CFD's
+  0.4331, and the AUROC difference against CFD is +0.0152 (p = 0.357). Do not
+  describe the model as matching CFD.
 - Guide-level rankings from all three scorers correlate with the off-target
-  burden GUIDE-seq measured (rho 0.55 to 0.67). The model's edge there is not
-  claimed: the intervals overlap and all 58 guides are in its training data
-  under another assay, which MIT and CFD had no equivalent access to.
+  burden GUIDE-seq measured. The model goes from the best of the three
+  (+0.666) to the worst (+0.518) when the shared guides are withheld, while
+  MIT (+0.622) and CFD (+0.564) do not move, because nothing about them
+  changed. The intervals overlap, so no ordering is established -- but a
+  reversal that size, from a change touching only the model, is what training
+  on the test set's guides looks like.
 - MIT, CFD and the model are research-ranking outputs, not clinical safety
   verdicts. The interface says so; keep it that way.
