@@ -161,6 +161,7 @@ let pollTimer = null;
 let lastResult = null;      // kept so the CSV button can re-serialise it
 let lastCandidate = null;
 let scans = new Map();      // spacer -> scan summary, once a batch has run
+let batchSummary = null;    // {wanted, failures} while a batch result is shown
 let batchRunning = false;
 let sortKey = null;         // null = the order the API returned
 let sortDir = -1;           // -1 descending, 1 ascending
@@ -282,6 +283,42 @@ const SORT_VALUES = {
 const SCAN_COLUMNS = new Set(["specificity", "offTargets", "worstCfd", "worstModel"]);
 const TEXT_COLUMNS = new Set(["spacer", "pam", "strand"]);
 
+// The summary line under the table used to state the ranking as a fixed
+// string, which stopped being true the moment a column header was clicked.
+// It is derived from the sort state instead, and rewritten on every re-sort.
+
+const SORT_LABELS = {
+  spacer: "spacer",
+  pam: "PAM",
+  strand: "strand",
+  cut_site: "cut site",
+  gc: "GC content",
+  gene: "position in gene",
+  score: "sequence rule score",
+  specificity: "MIT specificity",
+  offTargets: "off-target count",
+  worstCfd: "worst CFD",
+  worstModel: "worst model score",
+};
+
+function describeSort() {
+  if (!sortKey) return "the order the API returned";
+  const label = SORT_LABELS[sortKey] ?? sortKey;
+  const direction = TEXT_COLUMNS.has(sortKey)
+    ? (sortDir > 0 ? "A\u2013Z" : "Z\u2013A")
+    : (sortDir > 0 ? "lowest first" : "highest first");
+  return `${label}, ${direction}`;
+}
+
+function renderBatchSummary() {
+  if (!batchSummary) return;
+  const { wanted, failures } = batchSummary;
+  $("batchProgress").innerHTML =
+    `${wanted} scanned, ranked by ${describeSort()}` +
+    (failures ? ` \u00b7 <span class="err">${failures} failed</span>` : "") +
+    " \u00b7 click any column to re-rank";
+}
+
 function sortCandidates() {
   if (!sortKey) return;
   const read = SORT_VALUES[sortKey];
@@ -318,6 +355,7 @@ function sortOn(key) {
     : candidates.findIndex((c) => c.spacer === chosen);
   renderCandidates(candidates);
   drawCandidateTrack();
+  renderBatchSummary();
 }
 
 function renderCandidates(rows) {
@@ -580,6 +618,7 @@ async function scanBatch() {
 
   batchRunning = true;
   $("batchBtn").disabled = true;
+  batchSummary = null;      // a stale summary must not survive a new batch
   $("batchProgress").textContent = `submitting ${wanted} guides…`;
 
   try {
@@ -610,16 +649,15 @@ async function scanBatch() {
       report();
     }));
 
-    // Re-rank by what was measured rather than by the sequence rule.
+    const failures = [...scans.values()].filter((scan) => scan.failed).length;
+    batchSummary = { wanted, failures };
+
+    // Re-rank by what was measured rather than by the sequence rule.  sortOn()
+    // writes the summary line, so it states this ranking and every later one.
     sortKey = null;           // so sortOn() does not read this as a toggle
     sortOn("specificity");
-
-    const failures = [...scans.values()].filter((scan) => scan.failed).length;
-    $("batchProgress").innerHTML =
-      `${wanted} scanned, ranked by MIT specificity` +
-      (failures ? ` · <span class="err">${failures} failed</span>` : "") +
-      " · click any column to re-rank";
   } catch (error) {
+    batchSummary = null;        // the error line stands until the next batch
     $("batchProgress").innerHTML =
       `<span class="err">${esc(error.message || error)}</span>`;
   } finally {
