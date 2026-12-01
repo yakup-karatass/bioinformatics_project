@@ -43,7 +43,7 @@ code" below. `HANDOVER_BUSRA.md` explains what Büşra should verify next.
 bash scripts/setup_cachyos.sh        # unchanged
 python3 -m venv .venv-test
 .venv-test/bin/pip install -r requirements-dev.txt
-.venv-test/bin/pytest tests/ -q      # 51 passed
+.venv-test/bin/pytest tests/ -q      # 66 passed
 ```
 
 `requirements-dev.txt` is installed **on its own**, not together with
@@ -163,8 +163,16 @@ Everything in the previous handover still applies. In addition:
   logs a warning and the worker keeps serving MIT and CFD;
   `scoring.model_available` in the response says which happened. Check for
   `model loaded:` in the worker log.
-- **`SCORING_VERSION` is now 3.** Bump it whenever the scoring output changes
+- **`SCORING_VERSION` is now 4.** Bump it whenever the scoring output changes
   shape or values, so cached results from an older build stay distinguishable.
+  Version 4 is the shape that carries `index_id` and `searched_contigs`. This
+  is no longer left to memory: `tests/test_result_contract.py` writes out the
+  key sets of a result and asserts the version alongside them, so changing the
+  response without bumping the version fails the suite. The default now agrees
+  in `worker/tasks.py`, `api/app/config.py` and `docker-compose.yml`, and a
+  test asserts that the API's default and the worker's have not drifted
+  apart -- the job id is hashed from the API's, while the result carries the
+  worker's.
 - **Job IDs include cache namespace settings now.** They hash query,
   mismatch-limit, `CRISPR_ASSEMBLY`, `CRISPR_INDEX_ID` and
   `CRISPR_SCORING_VERSION`. Change `CRISPR_INDEX_ID` whenever the contents of
@@ -196,7 +204,7 @@ Added fields:
       "CFD (Doench et al. 2016)",
       "CNN-BiLSTM+attention (this project)"
     ],
-    "scoring_version": 3,
+    "scoring_version": 4,
     "cfd_table_version": "nbt.3437-CFD",
     "model_available": true,
     "mit_guide_specificity": 99.1684

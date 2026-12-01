@@ -36,7 +36,12 @@ Yakup's backend/scoring portion is complete in this branch:
   `index_id` and `searched_contigs` alongside them. `HANDOVER_YAKUP.md` has
   the current contract.
 - `tests/test_scoring.py` gives dependency-free regression coverage for the
-  scoring formulas and validation. `tests/test_api_jobs.py` covers the job
+  scoring formulas and validation.
+- `tests/test_result_contract.py` pins the exact key sets of a scan result to
+  `SCORING_VERSION`, so a field cannot be added to the response without the
+  version bump that keeps old cached results from being served in the new
+  shape. It stubs the compiled engine and the ONNX runtime, so it needs
+  nothing beyond `requirements-dev.txt`. `tests/test_api_jobs.py` covers the job
   lifecycle; the suite is 51 tests and needs no services running.
 - `scripts/setup_cachyos.sh` bootstraps CachyOS dependencies, the project-local
   Python 3.11 environment, SeqAn3, and the native build.
@@ -127,7 +132,7 @@ Completed job results contain:
 {
   "scoring": {
     "models": ["MIT (Hsu et al. 2013)", "CFD (Doench et al. 2016)"],
-    "scoring_version": 3,
+    "scoring_version": 4,
     "cfd_table_version": "nbt.3437-CFD",
     "model_available": true,
     "mit_guide_specificity": 95.8

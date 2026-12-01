@@ -19,7 +19,7 @@ log = get_task_logger(__name__)
 
 # Bump whenever the scoring output changes shape or values, so cached results
 # from an older build are distinguishable from current ones.
-SCORING_VERSION = int(os.getenv("CRISPR_SCORING_VERSION", "3"))
+SCORING_VERSION = int(os.getenv("CRISPR_SCORING_VERSION", "4"))
 
 
 def _searched_contigs() -> list[str] | None:

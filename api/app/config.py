@@ -12,7 +12,7 @@ class Settings:
     job_ttl_s: int = 24 * 3600
     assembly: str = os.getenv("CRISPR_ASSEMBLY", "GRCh38")
     index_id: str = os.getenv("CRISPR_INDEX_ID", "default")
-    scoring_version: int = int(os.getenv("CRISPR_SCORING_VERSION", "3"))
+    scoring_version: int = int(os.getenv("CRISPR_SCORING_VERSION", "4"))
     sse_max_duration_s: int = int(os.getenv("SSE_MAX_DURATION_S", "900"))
     sse_heartbeat_s: float = float(os.getenv("SSE_HEARTBEAT_S", "15"))
 

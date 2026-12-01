@@ -28,7 +28,7 @@ services:
       # searched instead of implying the whole assembly. Comma-separated;
       # leave empty to claim nothing.
       CRISPR_INDEX_CONTIGS: "${CRISPR_INDEX_CONTIGS:-}"
-      CRISPR_SCORING_VERSION: "${CRISPR_SCORING_VERSION:-3}"
+      CRISPR_SCORING_VERSION: "${CRISPR_SCORING_VERSION:-4}"
     depends_on:
       redis: {condition: service_healthy}
 
@@ -47,7 +47,7 @@ services:
       # searched instead of implying the whole assembly. Comma-separated;
       # leave empty to claim nothing.
       CRISPR_INDEX_CONTIGS: "${CRISPR_INDEX_CONTIGS:-}"
-      CRISPR_SCORING_VERSION: "${CRISPR_SCORING_VERSION:-3}"
+      CRISPR_SCORING_VERSION: "${CRISPR_SCORING_VERSION:-4}"
     volumes:
       - genome_index:/data/index:ro
     depends_on:

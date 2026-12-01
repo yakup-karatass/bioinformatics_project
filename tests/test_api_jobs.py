@@ -58,7 +58,11 @@ def test_cache_identity_includes_reference_and_scorer(monkeypatch):
     assert grna._job_id(query) != original
     monkeypatch.setattr(grna, "settings", replace(settings, index_id="new-index"))
     assert grna._job_id(query) != original
-    monkeypatch.setattr(grna, "settings", replace(settings, scoring_version=4))
+    # Relative to the current default, not a literal: the default is bumped
+    # whenever the result shape changes, and a literal equal to it would make
+    # this assertion silently vacuous.
+    monkeypatch.setattr(grna, "settings",
+                        replace(settings, scoring_version=settings.scoring_version + 1))
     assert grna._job_id(query) != original
 
 

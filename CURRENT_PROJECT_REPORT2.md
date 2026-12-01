@@ -66,7 +66,7 @@ confirm the contract did not drift:
 | 4 | 1 | Valid off-target included only at a four-mismatch search limit. |
 | Total | 5 | Exactly matches the toy ground-truth test at `max_mismatch=4`. |
 
-`assembly: "toy"`, `scoring_version: 3`, `model_available: true`. The chr22
+`assembly: "toy"`, `scoring_version: 4`, `model_available: true`. The chr22
 index was backed up before the toy index overwrote the Docker volume and
 restored afterwards, byte for byte.
 
@@ -342,7 +342,7 @@ Added since:
   NM_000518.5 -- because an off-by-one there would shift every guide while
   still producing plausible output.
 - A chr22 search returns the full contract: three scorers listed,
-  `model_available: true`, `scoring_version: 3`, and every hit carrying
+  `model_available: true`, `scoring_version: 4`, and every hit carrying
   `mit_score`, `cfd_score`, `alignment`, `model_score` and 20 attention
   weights.
 - The interface was exercised end to end on HBB (chr11) and NEFH (chr22):
