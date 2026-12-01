@@ -210,8 +210,8 @@ a single page with no build step, which the whole team can edit.
 | What the model attends to | Attention weights with the mismatched positions ticked underneath. |
 | Where in the genome | All 24 chromosomes to scale, every match placed, coloured by CFD. |
 
-Three decisions in this section were made to stop the page claiming more than
-the data supports:
+Four decisions in this section were made to stop the page claiming more
+than the data supports:
 
 - The attention caption is generated from the result, not fixed. An earlier
   fixed caption asserted that the model weights PAM-proximal positions most
@@ -222,8 +222,12 @@ the data supports:
   previously kept the previous guide's chart on screen, attributing it to the
   wrong guide.
 - An unscanned guide and a guide whose scan failed both read as `—`, never as
-  zero off-targets. A false zero in that column would be the most dangerous
-  thing on the page.
+  zero off-targets. A false zero in that column would be the most dangerous thing on the
+  page.
+- The summary line under the shortlist states the ranking it is
+  actually showing. It read "ranked by MIT specificity" and kept
+  saying so after a column header was clicked, asserting an order the
+  table no longer had.
 
 ## Ranking the shortlist by measured risk
 
@@ -315,11 +319,14 @@ Added since:
 
 - CFD verified against CRISPOR's reference on 50,000 random triples
   (maximum deviation 5e-7); MIT re-verified on 20,000 (5e-5).
-- 51 tests pass with no services running. API tests cover duplicate
+- 66 tests pass with no services running. API tests cover duplicate
   submission, reference-aware content addressing, cached results,
   failed-job retry, all seven Celery states plus an unknown one, SSE
   completion, timeout and failure, readiness, batch fan-out and in-batch
-  deduplication, the 100-query bound, and guide validation.
+  deduplication, the 100-query bound, and guide validation. Fifteen of them pin the
+  shape of a scan result to `SCORING_VERSION`, so the response cannot
+  gain or lose a field without the version bump that stops an older
+  cached result being served in the new shape.
 - `pip check` clean in both the API and worker images after the dependency
   changes.
 - The documented toy acceptance result reproduced exactly after the scoring
@@ -397,6 +404,29 @@ resubmit-on-failure recursion is bounded. The regression test reproduces the
 original bug in 0.3 s. `kombu==5.5.4` is pinned, since `celery[redis]==5.4.0`
 bounds it only at `<6.0`.
 
+### A second one, and the test that stops it returning
+
+Adding `index_id` and `searched_contigs` to the result changed its shape
+without changing `SCORING_VERSION`. Job ids are content-addressed from the
+guide, the mismatch limit and that version, so a guide searched before the
+change came back from Redis in the old shape under the same id: the page
+failed with `KeyError: 'index_id'` while nothing failed on the server. It is
+the failure mode a content-addressed cache always has, and it is silent on
+the side that serves it.
+
+`tests/test_result_contract.py` now writes out the exact key sets of a result
+-- top level, the `scoring` block and each hit -- and asserts the version
+beside them, so the same change fails the suite with a message naming the
+files to edit. It stubs the compiled engine and onnxruntime, so it runs on
+`requirements-dev.txt` alone in about 0.3 s. A further test asserts that the
+API's default and the worker's have not drifted apart: the job id is hashed
+from the API's version, while the result carries the worker's.
+
+Writing it found the same bug a second time. The version default was still 3
+in `worker/tasks.py`, `api/app/config.py` and `docker-compose.yml`; only a
+local `.env` was carrying the 4, so a clean clone still had it. All three are
+now 4.
+
 ## Dependency and deployment maintenance
 
 All runtime packages stay exact-pinned in root `requirements.txt`, now
@@ -452,8 +482,13 @@ not load.
 - Chromatin accessibility is associated with real off-target activity
   (1.26x, p = 3.1e-09, with an in-vitro null control) but does not improve
   ranking under any combination tested. It is documented, not shipped.
-- Completed jobs expire with the Redis TTL, and the claim key and the result
-  backend expire independently.
+- Completed jobs expire with the Redis TTL. The claim key and the result
+  backend are both given 24 hours, but counted from different moments:
+  the claim key is written when the job is submitted and the result
+  when the task finishes, so the claim always expires first, by the
+  duration of the scan. `get_job` and the SSE route both answer 404 on
+  a missing claim key, so for that window a result still held in the
+  backend is unreachable and the guide has to be scanned again.
 - Job ids now include the assembly label, configured index ID and scoring
   version as well as the guide and mismatch limit. Change `CRISPR_INDEX_ID`
   whenever the mounted index contents change; these values separate cache
@@ -467,8 +502,9 @@ not load.
 ### Next work
 
 1. Decide whether Redis TTL-only job history is acceptable; if not, implement
-   durable storage and test restart and expiry behaviour. The oldest open
-   item, and a decision before it is an implementation.
+   durable storage and test restart and expiry behaviour. The oldest open item, and a decision before it is an
+  implementation. The expiry mismatch under Limits should be fixed
+  either way; it is a few lines in the router, not a storage design.
 2. More guides on both sides. The strict evaluation is done, but it trains on
    42 guides and tests on 58, so every interval stays wide and the drop
    cannot be split between fairness and sample size.
