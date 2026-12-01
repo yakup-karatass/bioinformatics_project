@@ -7,6 +7,148 @@
 > See [`YAKUP_RELIABILITY_REPORT.md`](YAKUP_RELIABILITY_REPORT.md) for the
 > full result and remaining work.
 
+## Round 2 (2026-12-01)
+
+### What the result now says about its own scope
+
+A guide with no hits used to be indistinguishable from a guide nobody looked
+for, because the response said which assembly was configured but not which
+part of it was in the index. The result now carries `index_id` and
+`searched_contigs` (see "Result contract"), and the interface draws every
+chromosome as a lane, fading the ones the index does not cover and saying in
+words that they are blank for want of looking. On a chr22 index that is 23
+faded lanes out of 24; before, they were simply empty, which reads as clean.
+
+`searched_contigs` is a declaration by the operator (`CRISPR_INDEX_CONTIGS`),
+not something the engine can prove, so it is `null` when nothing is declared
+and the interface then says the scope is unknown rather than guessing. A
+declaration contradicted by the hits is discarded.
+
+### The response shape is now pinned to the scoring version
+
+Adding those two fields broke the interface in a way worth recording, because
+it is the failure mode the cache was always going to have. The fields went in,
+`SCORING_VERSION` was not bumped, and a guide that had been searched earlier
+came back from Redis in the old shape under the same job id:
+`KeyError: 'index_id'` in the browser, with nothing failing on the server.
+
+Two things came out of that:
+
+- `tests/test_result_contract.py` writes out the exact key sets of a result --
+  top level, the `scoring` block, and each hit -- and asserts `SCORING_VERSION`
+  beside them, so the same change now fails the suite with a message naming
+  the three files to edit. It stubs the compiled engine and onnxruntime, so it
+  needs nothing beyond `requirements-dev.txt` and runs in about 0.3 s. A test
+  also asserts that the API's default and the worker's have not drifted apart:
+  the job id is hashed from the API's version, while the result carries the
+  worker's.
+- The version default was still `3` in `worker/tasks.py`, `api/app/config.py`
+  and `docker-compose.yml`. Only a local `.env` was carrying the `4`, so a
+  clean clone still had the bug. All three are now `4`. If you run with
+  `CRISPR_SCORING_VERSION` unset, flush the old cache or set a new
+  `CRISPR_INDEX_ID` once after pulling.
+
+One assertion in your `tests/test_api_jobs.py` had to change with it:
+`test_cache_identity_includes_reference_and_scorer` used a literal
+`scoring_version=4` as "some other version", which would now equal the default
+and make the assertion vacuous. It is relative to `settings.scoring_version`
+now.
+
+### The two job TTLs do not expire together
+
+Raising this because it bears on the storage decision below, and because the
+router is yours.
+
+`job_ttl_s` and Celery's `result_expires` are both 24 hours, but they are
+counted from different moments: the Redis claim key is written when the job is
+submitted, and the result is written when the task finishes. The claim key
+therefore always expires first, by the duration of the scan. `get_job` and
+`job_events` both 404 on a missing claim key, so for that window a result that
+is still in the result backend is unreachable and the guide has to be scanned
+again.
+
+Today the gap is seconds and the practical impact is small. It widens with
+long scans and with the retry backoff. Two ways out, both in your code, which
+is why this is a question and not a patch: refresh the claim key's TTL when
+the task completes, or let `get_job` fall back to `AsyncResult` when the claim
+key is gone. The second also makes a cached result survive the claim.
+
+### Interface
+
+The single-page interface gained the parts that make a shortlist usable rather
+than a list to read one row at a time:
+
+- **Batch scan.** Submits the top N candidates in one request and fills in the
+  genome-wide columns for all of them, then re-ranks by measured MIT
+  specificity rather than by the sequence rule.
+- **Sortable columns.** Every column sorts, because the three scorers disagree
+  and which guide looks safest depends on which one is trusted. Guides that
+  were never scanned, and guides whose scan failed, sink to the bottom of a
+  scan column either way round instead of pretending to be best or worst, and
+  the two are shown differently: unscanned and failed both read as `--`, but a
+  failure is reported in the summary line.
+- The summary line states the ranking it is actually showing. It used to say
+  "ranked by MIT specificity" and keep saying so after a column header was
+  clicked, which asserted an order the table no longer had.
+- **CSV export** of the off-target table for the selected guide.
+- The attention chart marks the positions that are mismatched in at least one
+  of that guide's off-target sites, shaded by how many, and its caption is
+  generated from the result instead of asserting PAM-proximal weighting that a
+  single guide may not show.
+
+### Also in this window
+
+- The evaluation was repeated with the test set's guides withheld from
+  training, and two claims were withdrawn. Both splits are in section 5 of
+  `ML_PIPELINE_REPORT.md`; the constraints at the end of this document quote
+  the strict one.
+- `httpx2` and `pip-audit` were moved out of the runtime manifest, and
+  `scripts/setup_cachyos.sh` now installs `requirements-dev.txt` and runs
+  `pytest`. Both are described under "Changes inside your code".
+- The gene lookup falls back to UCSC when Ensembl cannot be reached; see the
+  design endpoint section for the coordinate hazard it carries.
+
+### Waiting on you
+
+These need your judgement or your half of the work. The list under
+"Recommended next work" still stands; this is what is actually blocked.
+
+1. **Job history: Redis TTL only, or durable storage?** This is the one item
+   where each of us has been waiting for the other. For a prototype that
+   re-derives any result on demand, TTL-only is defensible and the cheapest
+   honest answer; it stops being defensible the moment the project has to show
+   what a given guide was told three weeks ago. If the course requires an
+   audit trail, that decides it. Whatever we choose, it should be written down
+   as a decision rather than left as a default.
+2. **The TTL asymmetry above** -- refresh the claim on completion, or fall back
+   to `AsyncResult` in `get_job`. Your call, your file.
+3. **Transitive dependency lockfile.** Direct requirements are pinned; the
+   transitive set is not. The kombu 5.7.0 incident is the argument for doing
+   it, and a hash-pinned lockfile is the usual answer.
+4. **`std::unique` after the sort in `Engine::search`.** Insurance, not a bug
+   report: 39 hits and 39 distinct `(chrom, start, strand)` triples across the
+   ten top HBB candidates at four mismatches. Worth making structural because
+   the toy ground-truth test compares hits as a set and cannot catch a
+   regression here.
+5. **The two committed ONNX files.** Keep them in Git, or build them in the
+   image? Keeping them means a fresh clone works; building them means the
+   checkpoint they come from has to be in Git too, and it is not.
+6. **Bulge and non-NGG PAM support.** Deferred, but every recall figure in the
+   reports sits under the ceiling it sets: 7.9% of CHANGE-seq positives and
+   56.0% of GUIDE-seq positives. Is it in scope for the deliverable, or is it
+   stated as a limitation and left?
+7. **GCC 12.3+ builder base and `vm.overcommit_memory=1`.** Reviewed and
+   recorded in `CURRENT_PROJECT_REPORT2.md`; I have treated both as production
+   deployment work rather than now. Confirm that is what you want.
+8. **A larger independent held-out guide set.** The strongest remaining
+   weakness in the model evidence is that the strict split leaves few guides.
+   It needs data we do not have yet, so it is a scope question before it is a
+   work item.
+9. **Merge.** `busra` is ready for review. My side of the UI check on
+   Windows/WSL is done: gene lookup, candidate table, batch scan, status,
+   off-target table, chromosome map and CSV export were all exercised against
+   the chr22 index.
+
 ## Current state
 
 Büşra's scoring, model and interface portion is complete in branch `busra`:
@@ -32,7 +174,8 @@ Büşra's scoring, model and interface portion is complete in branch `busra`:
   margin over MIT on AUROC does. Section 5 of `ML_PIPELINE_REPORT.md` has
   both splits side by side.
 - API job tests cover retries, duplicate requests, reference-aware cache IDs,
-  readiness and bounded SSE. With scoring tests the suite has 51 passing tests.
+  readiness and bounded SSE. With the scoring tests and the result-contract
+  tests the suite has 66 passing tests.
 
 The backend changes and regression tests are listed in "Changes inside your
 code" below. `HANDOVER_BUSRA.md` explains what Büşra should verify next.
@@ -71,8 +214,9 @@ Validated locally on WSL2 + Docker Desktop:
   the attention weights; the export script deletes its own output and exits
   non-zero above 1e-5, so a graph that disagrees with the model cannot reach
   the worker.
-- 51 tests pass; see the reliability report for the live result and verification
-  boundaries.
+- 66 tests pass; see the reliability report for the live result and
+  verification boundaries. The 51 recorded there were the count at the time of
+  that run.
 
 ## Changes inside your code
 
