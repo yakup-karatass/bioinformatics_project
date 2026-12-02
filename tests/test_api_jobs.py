@@ -292,3 +292,42 @@ def test_guide_is_normalised_before_hashing(client, celery):
 
     assert response.status_code == 202
     assert len(celery.published) == 1
+
+
+def test_expired_claim_preserves_retained_result(submit, client, states):
+    job_id, _ = submit()
+    states[job_id] = ('SUCCESS', {'n_hits': 2})
+    client.portal.call(client.app.state.redis.delete, f'job:{job_id}')
+    response = client.get(JOB.format(job_id))
+    assert response.status_code == 200
+    assert response.json()['status'] == 'DONE'
+    with client.stream('GET', JOB.format(job_id) + '/events') as stream:
+        assert 'event: result' in ''.join(stream.iter_text())
+
+
+def test_resubmit_after_claim_expiry_reuses_result(submit, client, states, celery):
+    job_id, _ = submit()
+    states[job_id] = ('SUCCESS', {'n_hits': 2})
+    client.portal.call(client.app.state.redis.delete, f'job:{job_id}')
+    _, response = submit()
+    assert response.json()['cached'] is True
+    assert len(celery.published) == 1
+
+
+def test_expired_claim_and_result_returns_404_and_can_resubmit(submit, client, states, celery):
+    job_id, _ = submit()
+    client.portal.call(client.app.state.redis.delete, f'job:{job_id}')
+    states.pop(job_id, None)
+    assert client.get(JOB.format(job_id)).status_code == 404
+    _, response = submit()
+    assert response.json()['status'] == 'QUEUED'
+    assert len(celery.published) == 2
+
+
+def test_expired_claim_does_not_republish_running_job(submit, client, states, celery):
+    job_id, _ = submit()
+    states[job_id] = ('STARTED', None)
+    client.portal.call(client.app.state.redis.delete, f'job:{job_id}')
+    _, response = submit()
+    assert response.json()['status'] == 'RUNNING'
+    assert len(celery.published) == 1

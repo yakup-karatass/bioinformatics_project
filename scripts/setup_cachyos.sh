@@ -37,7 +37,7 @@ fi
 .setup-venv/bin/python -m pip install --upgrade pip uv
 .setup-venv/bin/uv venv --clear --seed .venv --python 3.11
 .venv/bin/python -m pip install --upgrade pip
-.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python -m pip install --require-hashes -r requirements-runtime.lock
 # Test-only packages: the validation step below runs the suite with pytest.
 .venv/bin/python -m pip install -r requirements-dev.txt
 

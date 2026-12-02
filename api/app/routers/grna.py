@@ -60,7 +60,15 @@ async def _submit(request: Request, q: GrnaQuery, _retries: int = 1) -> JobAccep
     # Atomic claim: only the first caller publishes; everyone else just gets the same job id.
     claimed = await rds.set(f"job:{job_id}", "1", nx=True, ex=settings.job_ttl_s)
     if claimed:
+        # A result may outlive the submission claim: result TTL starts at
+        # completion. Reuse it instead of publishing the same scan again.
         try:
+            retained = await run_in_threadpool(_fetch, celery, job_id)
+            if retained.status == "DONE":
+                await rds.delete(f"job:{job_id}")
+                return JobAccepted(job_id=job_id, status="DONE", cached=True, status_url=url)
+            if retained.status == "RUNNING":
+                return JobAccepted(job_id=job_id, status="RUNNING", status_url=url)
             await run_in_threadpool(
                 celery.send_task, settings.task_name, args=[q.query, q.max_mismatch],
                 task_id=job_id, queue=settings.queue,
@@ -95,16 +103,19 @@ async def submit_batch(request: Request, body: BatchQuery):
 
 @router.get("/jobs/{job_id}", response_model=JobStatus)
 async def get_job(request: Request, job_id: str):
-    if not await request.app.state.redis.exists(f"job:{job_id}"):
+    claimed = await request.app.state.redis.exists(f"job:{job_id}")
+    st = await run_in_threadpool(_fetch, request.app.state.celery, job_id)
+    # PENDING alone cannot distinguish an unknown task from a queued task.
+    # A retained result is authoritative even after its claim expires.
+    if not claimed and st.status not in ("DONE", "FAILED", "RUNNING"):
         raise HTTPException(404, "unknown job")
-    return await run_in_threadpool(_fetch, request.app.state.celery, job_id)
+    return st
 
 
 @router.get("/jobs/{job_id}/events")
 async def job_events(request: Request, job_id: str):
     """Server-Sent Events: pushes status changes, so clients don't have to poll."""
-    if not await request.app.state.redis.exists(f"job:{job_id}"):
-        raise HTTPException(404, "unknown job")
+    await get_job(request, job_id)
 
     async def gen():
         last = None
