@@ -280,6 +280,9 @@ std::vector<OffTargetHit> Engine::search(std::string_view guide, int max_mismatc
     std::sort(hits.begin(), hits.end(), [](OffTargetHit const & a, OffTargetHit const & b) {
         return std::tie(a.mismatches, a.chrom, a.start, a.strand) < std::tie(b.mismatches, b.chrom, b.start, b.strand);
     });
+    hits.erase(std::unique(hits.begin(), hits.end(), [](OffTargetHit const & a, OffTargetHit const & b) {
+        return std::tie(a.mismatches, a.chrom, a.start, a.strand) == std::tie(b.mismatches, b.chrom, b.start, b.strand);
+    }), hits.end());
     return hits;
 }
 

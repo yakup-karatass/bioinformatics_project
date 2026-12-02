@@ -503,3 +503,24 @@ Before starting a new feature:
    the worker.
 7. Keep large FASTA files, built indexes, local environments, and secrets out
    of Git; `.gitignore` and `.dockerignore` already enforce this.
+
+## Runtime dependency lock and temporary job history
+
+Docker and the CachyOS setup script install `requirements-runtime.lock` with
+hash verification on Python 3.11. To update it after editing `requirements.txt`:
+
+```bash
+python3.11 -m venv .venv-lock
+.venv-lock/bin/python -m pip install pip-tools==7.7.0
+.venv-lock/bin/pip-compile --generate-hashes --output-file=requirements-runtime.lock requirements.txt
+```
+
+Review the lockfile diff and rebuild API and worker. The runtime lock does not
+lock the optional test/ML stacks or OS packages/base image tags.
+
+The prototype keeps job results temporarily in Redis (24 hours from task
+completion). Status and SSE can recover a retained result after its submission
+claim expires; resubmission then uses the result cache. When both records are
+expired the status endpoint returns 404; submit the guide again to recompute.
+Export results before expiry if a permanent record is needed. Historical exact
+reproduction requires retaining the original reference, model and software too.

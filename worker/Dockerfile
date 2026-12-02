@@ -3,8 +3,8 @@
 FROM python:3.11-bookworm AS builder
 RUN apt-get update && apt-get install -y --no-install-recommends cmake git g++ zlib1g-dev libbz2-dev \
     && rm -rf /var/lib/apt/lists/*
-COPY requirements.txt /tmp/requirements.txt
-RUN pip install --no-cache-dir -r /tmp/requirements.txt
+COPY requirements-runtime.lock /tmp/requirements-runtime.lock
+RUN pip install --no-cache-dir --require-hashes -r /tmp/requirements-runtime.lock
 RUN git clone --recurse-submodules --depth 1 --branch 3.3.0 https://github.com/seqan/seqan3.git /opt/seqan3
 COPY engine /src/engine
 RUN cmake -S /src/engine -B /build -DCMAKE_BUILD_TYPE=Release \
@@ -16,8 +16,8 @@ RUN cmake -S /src/engine -B /build -DCMAKE_BUILD_TYPE=Release \
 # ---- stage 2: runtime
 FROM python:3.11-slim-bookworm
 WORKDIR /app
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+COPY requirements-runtime.lock .
+RUN pip install --no-cache-dir --require-hashes -r requirements-runtime.lock
 COPY --from=builder /build/crispr_engine*.so /usr/local/lib/python3.11/site-packages/
 COPY --from=builder /build/build_index /usr/local/bin/build_index
 COPY worker/ /app/

@@ -513,3 +513,27 @@ Unchanged from your handover, plus:
   on the test set's guides looks like.
 - MIT, CFD and the model are research-ranking outputs, not clinical safety
   verdicts. The interface says so; keep it that way.
+
+## Yakup response to Round 2 (2026-12-02)
+
+1. Redis TTL-only is the prototype storage policy. No repository requirement
+   asks for permanent per-job history; revisit only if the course rubric does.
+2. The expiry gap is fixed by consulting retained Celery results for GET/SSE
+   and reusing completed results on resubmission; expired claims do not make
+   retained results inaccessible. Unknown/PENDING alone is not evidence of
+   loss while a claim still exists.
+3. The Python 3.11 runtime transitive set is hash-pinned in
+   `requirements-runtime.lock`; Docker/setup install it with hash verification.
+   Dev and ML environments are optional and separately pinned at the direct
+   dependency level.
+4. Added the sorted engine `std::unique` guard and native duplicate assertion;
+   native ground-truth and repeated-scan validation pass.
+5. Keep exported ONNX artifacts in Git, together with weights/provenance.
+6. Bulges/non-NGG PAM support stays outside the chr22 prototype scope.
+7. GCC base upgrade and Redis host tuning remain production deployment work.
+8. A larger independent dataset is future research work; the strict evaluation
+   already done is the comparison to quote.
+9. `origin/busra` through `349414a` is merged into local `yakup`.
+
+The current automated suite has 70 passing tests. Refer to the Round 2 section
+of `YAKUP_RELIABILITY_REPORT.md` for the live test outcome and release closeout.

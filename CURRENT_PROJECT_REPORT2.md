@@ -519,3 +519,22 @@ not load.
 
 For the latest dependency, backend reliability and verification details, see
 [`YAKUP_RELIABILITY_REPORT.md`](YAKUP_RELIABILITY_REPORT.md).
+
+## Yakup follow-up (2026-12-02)
+
+The storage decision is Redis TTL-only for this chr22 prototype. Permanent
+per-job audit history is outside the recorded scope. Polling/SSE recover
+retained Celery results after submission claims expire, and resubmission reuses
+completed results rather than recalculating them. An active STARTED task is
+not republished after claim expiry. Fully expired jobs return 404 and may be
+submitted anew. Current regression suite: 70 passing tests. Runtime Docker
+builds now use the hash-pinned `requirements-runtime.lock`, and the engine
+structurally removes duplicate hits after sorting. The native toy test passes.
+See Round 2 in `YAKUP_RELIABILITY_REPORT.md` for current live verification and
+remaining closeout steps; earlier open-storage notes describe the prior state.
+
+The merged locked images also passed live toy acceptance on 2026-12-02:
+five expected hits, scoring version 4, ONNX available, and explicit toy contigs.
+Deleting the claim retained status/SSE/cached-result access; expiry of the
+result returned 404 and allowed resubmission. Original reference volumes were
+preserved and the temporary stack was stopped.

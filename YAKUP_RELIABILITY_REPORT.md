@@ -1,5 +1,8 @@
 # Yakup reliability and dependency report
 
+> Current status is in **Round 2 — 2026-12-02** below. The November section
+> records the earlier handover and does not describe today's remaining tasks.
+
 **Date:** 2026-11-26
 
 **Work reviewed from:** `busra`
@@ -133,3 +136,74 @@ setting and compiler recommendation should be reviewed before production use.
   beyond SpCas9 NGG with 0--4 substitutions.
 - Keep chromatin accessibility as contextual UI information unless a future
   evaluation shows it improves ranking.
+
+## Round 2 — 2026-12-02
+
+Pulled `origin/busra` through `349414a` into local `yakup` with a fast-forward.
+Reviewed the eight root Markdown documents, including Büşra's Round 2 handover.
+The older November sections above record the checks at that date; this section
+supersedes their remaining-work list.
+
+### Required to close the prototype handover
+
+- **Windows/WSL UI acceptance: completed by Büşra.** Gene lookup, candidate
+  table, single/batch scans, sorting, browser tracks, attention and CSV were
+  exercised on chr22 according to her handover.
+- **Reference scope: decided.** Deliver a GRCh38 chr22 prototype, explicitly
+  declaring `CRISPR_INDEX_ID=chr22` and `CRISPR_INDEX_CONTIGS=22`. It is not a
+  complete human-genome safety screen.
+- **Job history: Redis TTL only, accepted for the prototype.** Results are
+  temporary computations, retained for 24 hours after completion in Celery's
+  Redis backend. Users needing a permanent snapshot must export it before
+  expiry. Versioned research reports/checkpoints remain in Git. No course
+  specification requiring permanent per-job audit history was found in the
+  repository; if such a requirement exists this decision must be revisited.
+- **TTL mismatch: fixed.** Claims start at submission and results at completion;
+  with the current equal TTLs the claim expires first. GET/SSE now consult
+  the result backend when a claim is absent. Resubmitting a guide with a
+  retained completed result reuses it instead of dispatching another task.
+  Once both records expire, status is 404 and a new submission can run it.
+  PENDING plus a live claim remains queued: Celery PENDING alone cannot prove
+  a lost result and must not trigger deletion of legitimate queued work.
+- **Runtime dependency lock: implemented.** `requirements-runtime.lock` locks
+  transitive dependencies with SHA256 hashes for Python 3.11. Docker builds
+  and CachyOS runtime setup install it with `--require-hashes`. Test/ML extras
+  remain separate; they are not fully transitively locked.
+- **Engine duplicate guard: implemented.** Sorted hits pass through
+  `std::unique`; native validation explicitly checks duplicate coordinates.
+- **ONNX artifacts: keep them committed.** A clean checkout must work without
+  retraining. Keep the exported graph, external weights and provenance together;
+  changing the served model requires re-export verification and a scoring
+  version bump. The strict checkpoint is research evidence, not automatically
+  the graph currently served by the worker.
+- **Scope decisions:** bulges/non-NGG PAMs and a larger independent dataset are
+  future research work. GCC builder upgrade and host Redis overcommit tuning
+  remain requirements for production deployment, not prototype blockers.
+
+### Validation of Yakup's changes
+
+70 API/scoring/result-contract tests pass, including claim-only expiry,
+retained-result reuse, and full-expiry/resubmission. Native rebuild and toy
+validation pass at mismatch limits 3 and 4, including 20 repeated scans with
+0 MB RSS drift and no duplicate coordinates.
+
+### What remains
+
+The merged images built successfully using the hash-pinned runtime lock.
+Live API → Redis → Celery → native engine → ONNX acceptance passed with five
+toy hits, scoring version 4 and declared contigs `toy1,toy2`. Test job:
+`ca97a60d8afbb9cac65146fcca47d077`. Removing its claim preserved GET/SSE
+access and cached resubmission; expiring its result returned 404 and allowed
+a fresh successful scan. Temporary containers were stopped; original reference
+volumes were preserved. Runtime locked installation passed `pip check`.
+
+The agreed chr22 prototype implementation and acceptance checks are complete.
+This Round 2 work is prepared for publication on `yakup`; the Git commit and
+remote branch record its publication status. No implementation steps remain
+within the documented prototype scope. Formal course submission and any
+supervisor-specific acceptance requirements are separate from code completion.
+No PostgreSQL implementation, new dataset collection or whole-GRCh38 indexing
+is needed to finish the agreed chr22 prototype. Those are scope expansions.
+An immutable archive of the original index/model/software would be needed to
+reproduce historical results after configurations are replaced; cache IDs alone
+do not provide that archive.

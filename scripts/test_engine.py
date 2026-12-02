@@ -49,6 +49,7 @@ def main() -> int:
 
     t = time.perf_counter()
     hits = ce.search_offtargets(GUIDE, 3)
+    assert len(hits) == len({(h['chrom'], h['start'], h['strand']) for h in hits}), 'duplicate hits'
     print(f"[search k=3] {len(hits)} hits in {time.perf_counter() - t:.3f}s")
     for h in hits[:15]:
         print("  ", h)
@@ -74,7 +75,9 @@ def main() -> int:
         print(f"[truth k=3] OK ({len(want3)} expected sites)")
 
         t = time.perf_counter()
-        got4 = {key(h) for h in ce.search_offtargets(GUIDE, 4)}
+        hits4 = ce.search_offtargets(GUIDE, 4)
+        assert len(hits4) == len({(h['chrom'], h['start'], h['strand']) for h in hits4}), 'duplicate hits at k=4'
+        got4 = {key(h) for h in hits4}
         want4 = {key(s) for s in sites if s["valid_pam"] and s["mismatches"] <= 4}
         assert got4 == want4, f"k=4 mismatch\n missing={want4 - got4}\n extra={got4 - want4}"
         print(f"[truth k=4] OK ({len(want4)} sites, {time.perf_counter() - t:.2f}s)")

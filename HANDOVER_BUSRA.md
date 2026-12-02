@@ -207,3 +207,14 @@ bring the completed changes into `yakup` before continuing development there.
   loaded index. Do not change it to a prefork pool without budgeting one index
   copy per process.
 - Treat MIT scores as research-ranking outputs, not clinical predictions.
+
+## Yakup Round 2 (2026-12-02)
+
+Your work through `349414a` is merged into local `yakup`. Windows/WSL UI
+acceptance and the strict model evaluation are marked complete. The prototype
+keeps Redis TTL storage, uses chr22 with declared search scope, and retains
+committed ONNX artifacts. Yakup implemented fallback to retained Celery results
+when claims expire, runtime dependency hashing and the C++ duplicate guard.
+See the latest Round 2 section of `YAKUP_RELIABILITY_REPORT.md` for evidence
+and final closeout status. Additional datasets, bulges/non-NGG PAMs and
+production deployment tuning remain future work.
