@@ -17,7 +17,7 @@ Client -> FastAPI -> Redis -> Celery worker -> C++/SeqAn3 engine
                                               +-> MIT + CFD + CNN-BiLSTM (ONNX)
                                               |
                                               v
-                              scored JSON -> page: IGV.js, risk map, CSV
+                              scored JSON -> page: browser, risk map, CSV
 ```
 
 Both halves of the task split are in place. Yakup built the genome scanning
@@ -36,7 +36,7 @@ built the scoring models, the epigenetic analysis, and the interface.
 | Scoring (`worker/scoring.py`, `worker/cfd_table.json`) | MIT and CFD per hit, plus aggregate guide specificity. | Yakup (MIT) / Büşra (CFD) |
 | Model serving (`worker/model_runtime.py`, `worker/encoding.py`) | Loads the exported network once per process and scores every hit in one batch. | Büşra |
 | Guide design (`api/app/guide_design.py`) | Gene symbol to candidate guides through the Ensembl REST API, falling back to UCSC. | Büşra |
-| Interface (`api/app/static/index.html`) | Single page: candidates, IGV.js browser, off-target table, attention, chromosome map, CSV, batch scan. | Büşra |
+| Interface (`api/app/static/`: `index.html`, `app.css`, `app.js`, `viz.js`, `browser.js`) | Single page: candidates, genome browser, off-target table, mismatch spectrum, attention, chromosome map, CSV, batch scan, and an interactive sequence explorer (duplex, helix, codon track, per-site alignment) with one shared position focus. | Büşra |
 | Training pipeline (`ml/`) | Data preparation, model, training, ENCODE accessibility analysis, scorer comparison, ONNX export. | Büşra |
 
 ## Search interpretation
@@ -198,17 +198,26 @@ had made HBB read 60% instead of 4%.
 
 ## Interface
 
-Served from the API at `/`. Plain HTML and JavaScript with IGV.js, not React:
-a single page with no build step, which the whole team can edit.
+Served from the API at `/`. Plain HTML, CSS and JavaScript in five files, no
+framework and no build step, which the whole team can edit.
 
 | Section | What it shows |
 | --- | --- |
 | 1. Target gene | Gene symbol, optional introns; resolved locus and candidate count. |
 | 2. Candidate guides | The shortlist, every column sortable, with a batch scan control. |
-| 3. Genome browser | IGV.js on hg38 with candidate guides, the selected guide, and off-target sites as tracks. |
+| 3. Genome browser | The project's own browser, drawn from the API's data: gene, candidate guides and matched sites as tracks, with zoom, pan, and a base-level reference carrying the query aligned beneath it. |
 | 4. Off-target analysis | Per-site table with mismatched bases coloured, all three scores, CSV export. |
 | What the model attends to | Attention weights with the mismatched positions ticked underneath. |
 | Where in the genome | All 24 chromosomes to scale, every match placed, coloured by CFD. |
+
+IGV.js was removed. `igv.createBrowser(el, {genome: "hg38"})` hangs here: it
+never resolves, never rejects, and logs nothing, which is what "the genome
+browser is not working" turned out to be. It was replaced by `browser.js`,
+about 600 lines drawing SVG from the project's own data, which also removes a
+remote dependency and the pretence that hg38 coordinates describe a toy index.
+The design response now carries a `windows` field, the reference sequence it
+already fetched, so the browser can show nucleotides; away from the gene the
+sites' own bases from the scan stand in.
 
 Four decisions in this section were made to stop the page claiming more
 than the data supports:
@@ -449,8 +458,8 @@ python3 -m venv .venv-test
 ```
 
 `api/app/static` is mounted into the API container, so an interface change
-needs a page refresh rather than a rebuild. The page is still `COPY`ed into
-the image, so a built image remains self-contained.
+needs a page refresh rather than a rebuild. Those files are still `COPY`ed
+into the image, so a built image remains self-contained.
 
 Two generated files are committed against the project's own rule:
 `worker/offtarget.onnx` and `worker/offtarget.onnx.data`. `COPY worker/` is
