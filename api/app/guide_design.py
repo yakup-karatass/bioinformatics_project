@@ -492,6 +492,26 @@ def resolve_gene(symbol: str, source: str | None = None):
     raise RuntimeError("; ".join(failures))
 
 
+# The browser track draws real nucleotides, and the sequence it needs has
+# already been fetched to find the protospacers -- re-requesting it from
+# Ensembl would be a second round trip for bytes we are holding.  Windows are
+# emitted in the candidates' own 0-based coordinates so the page never has to
+# convert, and the whole payload is capped: a whole-locus scan of a large gene
+# would otherwise push megabytes of sequence at the page for no gain.
+SEQUENCE_PAYLOAD_CAP = 400_000
+
+
+def sequence_windows(sequences: dict[tuple[int, int], str]) -> list[dict]:
+    """The fetched reference, as 0-based windows, or [] if it is too large."""
+    total = sum(len(seq) for seq in sequences.values())
+    if not sequences or total > SEQUENCE_PAYLOAD_CAP:
+        return []
+    return [
+        {"start": start - 1, "end": start - 1 + len(seq), "seq": seq}
+        for (start, _end), seq in sorted(sequences.items())
+    ]
+
+
 def design(symbol: str, limit: int = 20, whole_locus: bool = False,
            padding: int = 30, source: str | None = None) -> dict:
     """Rank candidate guides for one gene."""
@@ -563,6 +583,9 @@ def design(symbol: str, limit: int = 20, whole_locus: bool = False,
         },
         "n_candidates": len(candidates),
         "candidates": [asdict(c) for c in candidates[:limit]],
+        # Reference sequence for the browser's base-level track.  Empty when
+        # the scanned region is too large to be worth shipping.
+        "windows": sequence_windows(sequences),
     }
 
 

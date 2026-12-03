@@ -409,16 +409,31 @@ http://localhost:8000
 ```
 
 One page, served by the API itself: enter a gene, review the candidates, click
-one to mark its cut site in an IGV.js browser and scan it for off-targets.
+one to mark its cut site in the genome browser and scan it for off-targets.
+The browser zooms from the whole locus down to single bases, where the query
+is drawn under the reference with the differing nucleotides highlighted.
 `Scan top N` scans the shortlist through the batch endpoint and re-ranks the
 table by measured MIT specificity, adding off-target count, worst CFD and
 worst model score per guide. Every column sorts, the off-target table exports
-as CSV, and two panels show where a guide's matches fall across the
-chromosomes and which spacer positions the model weighted.
+as CSV, and three panels show how far the matches sit from the guide, where
+they fall across the chromosomes, and which spacer positions the model
+weighted. Each chart has a table view beside it, and the icon in the header
+switches between the dark and light themes.
 
-The page is mounted into the API container, so editing
-`api/app/static/index.html` needs only a page refresh. It is also copied into
-the image, so a built image is self-contained.
+A sequence explorer draws the selected guide as a base-paired duplex or as a
+double helix, with the PAM, the PAM-proximal seed and the cut site marked, and
+translates the protospacer in any of its three reading frames. Selecting a
+base, rung, codon or attention bar focuses that position in every panel at
+once and reports what the scan found there. Below it, any off-target site can
+be aligned against the guide column by column, with the substitutions crossed
+and the seed ones counted separately.
+
+The interface is five files in `api/app/static`: `index.html` for the markup,
+`app.css` for the styles and the two themes, `app.js` for the logic and
+charts, `viz.js` for the interactive sequence views, and `browser.js` for the
+genome browser. The directory is mounted into the API container, so editing
+any of them needs only a page refresh. They are also copied into the image, so
+a built image is self-contained.
 
 ## Stop or reset services
 
