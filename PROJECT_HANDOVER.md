@@ -55,6 +55,7 @@ The services are `api`, `redis`, and `worker` in [docker-compose.yml](docker-com
 | `api/app/static/app.js` | Interface logic: design, scan, sorting, charts, CSV and deep links. |
 | `api/app/static/viz.js` | Interactive sequence views: duplex, helix, codon track, alignment and the shared position focus. |
 | `api/app/static/browser.js` | The genome browser: tracks, zoom, pan and the base-level reference with the query aligned beneath it. |
+| `api/app/static/present.html`, `present.css`, `present.js` | Slide-style presentation page at `/present.html`: idea, pipeline, results, a large letter-by-letter or double-helix comparison, scores and scope. Every number is read live from the API. |
 | `engine/src/engine.cpp`, `engine/src/bindings.cpp` | SeqAn3 index search, PAM checks, C++/Python bindings. |
 | `engine/src/build_index.cpp` | FASTA-to-index executable. |
 | `worker/celery_app.py`, `worker/tasks.py` | Worker initialization, scan task and result assembly. |
@@ -119,6 +120,8 @@ Job IDs hash the normalized guide, mismatch limit, assembly label, index ID and 
 `CRISPR_ASSEMBLY`, `CRISPR_INDEX_ID`, `CRISPR_INDEX_CONTIGS`, and `CRISPR_SCORING_VERSION` are operator-supplied metadata/cache settings; they do not select or verify the mounted index. Set them consistently for API and worker, use a new index ID whenever index contents change, and bump the scoring version when result shape or scoring changes. The current default scoring version is 4. `searched_contigs` is an operator declaration or `null`, not independently proven index metadata.
 
 ## Frontend
+
+For presenting the project, open `http://localhost:8000/present.html`: seven full-screen slides (arrow keys to move, `[` and `]` to change the site, `V` for the helix view, light/dark button in the bar). `?spacer=<20 bases>`, `?slide=N`, `?site=N`, `?view=helix` and `?theme=light` open it pre-set. The working tool is at `http://localhost:8000/`.
 
 Open `http://localhost:8000/`. The page includes gene lookup, candidate guide table and sorting, single and batch scans, a genome browser, an off-target table, a mismatch-tier spectrum, per-position attention, a chromosome risk map and CSV export. It ships a dark and a light theme, following the operating system until the viewer picks one. `?gene=HBB` opens with that design already running and `?spacer=<20 bases>` with that scan already running, which is the easiest way to put the page on a projector.
 

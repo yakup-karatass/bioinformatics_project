@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Where else will this CRISPR guide cut?</title>
+<link rel="stylesheet" href="present.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M11 3c0 7 10 7 10 13S11 22 11 29' stroke='%235cc8ff' stroke-width='3' fill='none' stroke-linecap='round'/%3E%3Cpath d='M21 3c0 7-10 7-10 13s10 7 10 13' stroke='%23b58cff' stroke-width='3' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
+</head>
+<body>
+
+<header class="bar">
+  <span class="bar-name">CRISPR guide off-target search</span>
+  <span class="bar-end">
+    <span class="pill" id="health" data-state="unknown"><i></i><span id="healthText">checking the API</span></span>
+    <a class="bar-link" href="/">Full workbench</a>
+    <button class="bar-btn" id="themeBtn" type="button" aria-label="Switch between dark and light">Light / dark</button>
+  </span>
+</header>
+
+<main id="deck">
+
+  <!-- 1 ------------------------------------------------------------- -->
+  <section class="slide" id="s-intro" data-title="The question">
+    <h1>Where else will this CRISPR guide cut?</h1>
+    <p class="lede">
+      Give the system a guide of 20 letters. It searches a genome for every place that
+      matches the guide, or nearly matches it, and scores how risky each place is.
+    </p>
+    <div class="hero-guide" aria-label="The guide being searched">
+      <div class="hero-row" id="heroTiles"></div>
+      <p class="caption" id="heroCaption">The guide: 20 letters, then the NGG that Cas9 needs next to it.</p>
+    </div>
+    <form class="guide-form" id="guideForm" autocomplete="off">
+      <label for="guideInput">Search another guide</label>
+      <input id="guideInput" type="text" maxlength="20" spellcheck="false" placeholder="20 letters: A, C, G or T">
+      <button type="submit" class="btn">Search this guide</button>
+      <span class="form-msg" id="formMsg" role="status" aria-live="polite"></span>
+    </form>
+    <p class="answer" id="answerLine" role="status" aria-live="polite">Waiting for the search…</p>
+  </section>
+
+  <!-- 2 ------------------------------------------------------------- -->
+  <section class="slide" id="s-idea" data-title="The idea">
+    <h2>A guide is 20 letters. Cas9 cuts where the DNA reads the same.</h2>
+    <p class="lede">
+      DNA has two strands, and every letter pairs with a fixed partner: A with T, C with G.
+      The guide matches one strand. Cas9 cuts only where the match is followed by an NGG.
+    </p>
+    <div id="ideaAln"></div>
+    <ul class="key">
+      <li><b>PAM</b> The three letters after the guide. Cas9 needs them to be N, G, G.</li>
+      <li><b>Cut</b> Cas9 cuts between positions 17 and 18, three letters from the PAM.</li>
+      <li><b>Seed</b> Positions 11 to 20, next to the PAM. A difference here is tolerated least.</li>
+    </ul>
+  </section>
+
+  <!-- 3 ------------------------------------------------------------- -->
+  <section class="slide" id="s-how" data-title="How it works">
+    <h2>From a 20-letter guide to a ranked list of sites</h2>
+    <p class="lede" id="howLede">Each box below is a real part of the system.</p>
+    <ol class="pipe" id="pipe"></ol>
+    <div class="pipe-run">
+      <button type="button" class="btn" id="runBtn">Run the search live</button>
+      <span class="pipe-msg" id="pipeMsg" role="status" aria-live="polite">The boxes light up in order as the job moves through them.</span>
+    </div>
+  </section>
+
+  <!-- 4 : the search engine ------------------------------------------ -->
+  <section class="slide" id="s-engine" data-title="The search">
+    <h2>How the search finds every near-match without reading the whole genome</h2>
+    <ol class="steps">
+      <li><b>Build the index once.</b><span>A FASTA file of the reference becomes an FM-index (SeqAn3, C++). Each worker loads it read-only into memory and shares it between threads.</span></li>
+      <li><b>Search both strands.</b><span>The 20-letter guide is looked up allowing up to <span id="engN">a few</span> substitutions, on the forward strand and on its reverse complement.</span></li>
+      <li><b>Check the PAM.</b><span>A candidate counts only if the three letters after it are NGG, because Cas9 cannot cut without them.</span></li>
+      <li><b>Score what is left.</b><span>Every accepted site gets its coordinates, strand, alignment and three scores, and the guide gets one specificity number.</span></li>
+    </ol>
+    <p class="note">The index search is why the scan takes milliseconds on the small index and stays practical on a whole chromosome: it never compares the guide with the genome one position at a time.</p>
+  </section>
+
+  <!-- 5 ------------------------------------------------------------- -->
+  <section class="slide" id="s-found" data-title="What came back">
+    <h2 id="foundTitle">What the search found</h2>
+    <p class="lede">Each row is one place in the genome that matches the guide. Choose a row to compare it letter by letter.</p>
+    <div class="counts" id="counts"></div>
+    <div class="callout" id="foundCall" hidden></div>
+    <div class="rows" id="foundRows"></div>
+  </section>
+
+  <!-- 5 ------------------------------------------------------------- -->
+  <section class="slide" id="s-compare" data-title="Letter by letter">
+    <h2>The guide against one site</h2>
+    <div class="compare-top">
+      <div class="chips" id="siteChips" role="group" aria-label="Matching sites"></div>
+      <div class="seg" role="group" aria-label="How to draw the site">
+        <button type="button" id="viewSide" aria-pressed="true">Letters side by side</button>
+        <button type="button" id="viewHelix" aria-pressed="false">DNA double helix</button>
+      </div>
+    </div>
+    <div id="compareAln"></div>
+    <div class="facts" id="facts"></div>
+  </section>
+
+  <!-- 6 ------------------------------------------------------------- -->
+  <section class="slide" id="s-scores" data-title="The scores">
+    <h2>Three scores for one question: how likely is a cut at this site?</h2>
+    <p class="lede" id="scoreLede"></p>
+    <div id="scoreTable"></div>
+    <div class="spec" id="spec"></div>
+  </section>
+
+  <!-- 8 : the model and its evaluation ------------------------------- -->
+  <section class="slide" id="s-model" data-title="Does the model work?">
+    <h2>The trained model, and what its evaluation shows</h2>
+    <div class="two">
+      <div>
+        <p class="lede-s">Each site becomes a 20 by 16 grid: one column per guide position, and the pairing of guide letter and genome letter at that position. A CNN-BiLSTM with attention (68,929 parameters) reads the grid and gives a score from 0 to 1. Attention shows which positions it relied on.</p>
+        <p class="lede-s">Trained on CHANGE-seq data (CRISPR-Bulge). Tested on a different assay, GUIDE-seq: 58 guides, 851 real off-target sites.</p>
+        <table class="scores small">
+          <thead><tr><th>Scorer</th><th>AUROC</th><th>95% interval</th></tr></thead>
+          <tbody>
+            <tr><td>Mismatch count</td><td>0.709</td><td>0.687 to 0.748</td></tr>
+            <tr><td>MIT</td><td>0.808</td><td>0.786 to 0.858</td></tr>
+            <tr><td>CFD</td><td>0.871</td><td>0.850 to 0.889</td></tr>
+            <tr><td>CNN-BiLSTM</td><td>0.901</td><td>0.873 to 0.927</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <ul class="claims">
+        <li class="yes"><b>Holds</b> CFD and the model both beat MIT at ranking real off-targets. The model still beats MIT when the test guides are withheld from training.</li>
+        <li class="yes"><b>Holds</b> The model's attention rises toward the PAM, matching the seed region. That pattern disappears when training labels are shuffled.</li>
+        <li class="no"><b>Does not hold</b> That the model beats CFD. The difference is inside the margin of error, and withholding the test guides removes the apparent tie.</li>
+        <li class="no"><b>Does not hold</b> That chromatin accessibility improves ranking. It is linked to real off-target activity, but adding it did not help.</li>
+      </ul>
+    </div>
+    <p class="note">These figures come from the project's own evaluation (<code>ml/</code>), not from the live search. Intervals resample guides, not sites.</p>
+  </section>
+
+  <!-- 9 ------------------------------------------------------------- -->
+  <section class="slide" id="s-limits" data-title="Scope">
+    <h2>What this shows, and what it does not</h2>
+    <ul class="limits" id="limits"></ul>
+    <div class="links">
+      <a class="btn" id="openWorkbench" href="/">Open the full workbench with this guide</a>
+      <a class="btn btn-quiet" href="/docs">API documentation</a>
+    </div>
+  </section>
+
+</main>
+
+<nav class="deck-nav" aria-label="Slides">
+  <button type="button" id="prev" aria-label="Previous slide">&larr;</button>
+  <span id="where">1 of 7</span>
+  <button type="button" id="next" aria-label="Next slide">&rarr;</button>
+  <span class="hint">Arrows: slides · [ ]: site · V: view</span>
+</nav>
+
+<script src="present.js"></script>
+</body>
+</html>
