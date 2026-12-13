@@ -7,6 +7,21 @@ const API = "/api/v1/grna";
 const LEN = 20;          // protospacer length
 const SEED_FROM = 11;    // seed = positions 11..20, nearest the PAM
 const DEFAULT_GUIDE = "GAGTCCGAGCAGAAGAAGAA";
+const MAX_MISMATCH = 4;  // the most the engine supports
+
+/* The two example stacks.  They are separate Docker stacks, each with its own
+   index, on fixed ports (see the README).  Guides were chosen by scanning real
+   candidates: the toy guide is planted in the synthetic genome; the human one
+   is a NEFH guide (NEFH sits on chromosome 22) with one exact site and several
+   near-matches on that chromosome. */
+const STACKS = {
+  toy: { port: "8000", name: "toy genome", guide: "GAGTCCGAGCAGAAGAAGAA" },
+  human: { port: "8001", name: "human chromosome 22", guide: "CTCCTTCTCACTGCGTGAGG", gene: "NEFH" },
+};
+const thisStack = () =>
+  Object.keys(STACKS).find((k) => STACKS[k].port === location.port) || null;
+const stackURL = (key, path) =>
+  `${location.protocol}//${location.hostname}:${STACKS[key].port}${path}`;
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
@@ -16,6 +31,10 @@ const fmt = (n) => Number(n).toLocaleString("en-US");
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const PAIR = { A: "T", C: "G", G: "C", T: "A", N: "N" };
 const complement = (seq) => [...seq].map((b) => PAIR[b] || "N").join("");
+const contigLabel = (list) => !list || !list.length ? "an undeclared set of sequences"
+  : list.map((c) => (/^(chr)?(\d+|X|Y|M)$/i.test(String(c)) ? `chromosome ${String(c).replace(/^chr/i, "")}` : String(c)))
+      .join(" and ");
+const isToy = (r) => Boolean(r && r.assembly === "toy");
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 const listOf = (items) => items.length < 2 ? items.join("")
   : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
@@ -36,7 +55,7 @@ async function search(guide) {
   const submit = await fetch(`${API}/search`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ query: guide }),
+    body: JSON.stringify({ query: guide, max_mismatch: MAX_MISMATCH }),
   });
   if (!submit.ok) {
     const detail = await submit.text();
@@ -158,7 +177,6 @@ function renderIntro() {
   $("#heroTiles").innerHTML = [...guide, ..."NGG"].map((b, i) =>
     tile(b, i >= LEN ? " pam" : "")).join("");
   $("#guideInput").value = guide;
-  $("#openWorkbench").href = `/?spacer=${encodeURIComponent(guide)}`;
 
   const r = state.result;
   if (!r) return;
@@ -318,24 +336,91 @@ function renderScores() {
     `Guide specificity (MIT): <b>${Number(spec).toFixed(1)}</b> out of 100. Higher means the guide has fewer risky look-alikes.`;
 }
 
+function renderIndex() {
+  const r = state.result;
+  const pill = $("#indexPill"), line = $("#indexLine");
+  if (!r) return;
+  const toy = isToy(r);
+  const where = contigLabel(r.searched_contigs);
+  pill.dataset.kind = toy ? "toy" : "human";
+  $("#indexPillText").textContent = toy ? "Index: synthetic toy genome" : `Index: human ${where} only`;
+  line.className = "index-line" + (toy ? "" : " human");
+  line.textContent = toy
+    ? `Searched here: a small synthetic genome (${where}). Its coordinates and scores are not biological, and real human genes find nothing in it.`
+    : `Searched here: human ${where} only (GRCh38). Indexing the whole genome needs more than 100 GB of RAM, so a guide is checked against this chromosome and nothing else.`;
+  const key = thisStack();
+  $("#exToy").setAttribute("aria-pressed", key === "toy" && state.guide === STACKS.toy.guide);
+  $("#exHuman").setAttribute("aria-pressed", key === "human" && state.guide === STACKS.human.guide);
+}
+
+function renderDiff() {
+  const off = state.hits.filter((h) => h.mismatches > 0 && h.model_score !== undefined);
+  $("#diffTitle").textContent = off.length
+    ? "Same sites, two answers (the guide you just searched)"
+    : "Run a search to see the two scores side by side.";
+  if (!off.length) { $("#diffLive").innerHTML = ""; return; }
+  const rank = (key) => {
+    const order = [...off].sort((a, b) => b[key] - a[key]);
+    return new Map(order.map((h, i) => [h, i + 1]));
+  };
+  const byCfd = rank("cfd_score"), byModel = rank("model_score");
+  const rows = [...off].sort((a, b) => b.cfd_score - a.cfd_score).map((h) => {
+    const split = Math.abs(byCfd.get(h) - byModel.get(h)) >= 2;
+    return `<tr class="${split ? "split" : ""}"><td>${esc(siteName(h))}</td>
+      <td>${h.cfd_score.toFixed(3)} <small>(#${byCfd.get(h)})</small></td>
+      <td>${h.model_score.toFixed(3)} <small>(#${byModel.get(h)})</small></td></tr>`;
+  }).join("");
+  const cfd = off.map((h) => h.cfd_score), mod = off.map((h) => h.model_score);
+  const span = (a) => `${Math.min(...a).toFixed(2)} to ${Math.max(...a).toFixed(2)}`;
+  $("#diffLive").innerHTML = `<table class="live"><thead><tr><th>Off-target site</th><th>CFD (rank)</th><th>Model (rank)</th></tr></thead>
+    <tbody>${rows}</tbody></table>
+    <p class="note" style="margin-top:.5rem">Off-target sites only. CFD spans ${span(cfd)}; the model spans ${span(mod)}.
+    Highlighted rows are ranked at least two places apart by the two scores.</p>`;
+}
+
 function renderEngine() {
   if (state.result) $("#engN").textContent = state.result.max_mismatch;
 }
 
 function renderLimits() {
   const r = state.result;
-  const items = [];
-  if (r && r.assembly === "toy") {
-    items.push(["warn", "The genome searched is a small synthetic index, not a real genome. Its coordinates and scores are not biological results."]);
+  const toy = isToy(r);
+  const where = r ? contigLabel(r.searched_contigs) : "the loaded index";
+  const groups = [
+    ["What we searched", true, [
+      toy ? `This page is on the synthetic toy genome (${where}). It is not biology.`
+          : `This page is on human ${where} only.`,
+      "Chromosome 22 is the largest real target a 16 GB computer can index: the whole human genome needs more than 100 GB of RAM.",
+      "A guide is only clean where we looked. Off-targets on other chromosomes are not seen.",
+      "The toy genome has planted answers, so it proves the search is correct, not that it works on real DNA.",
+    ]],
+    ["What the search can find", false, [
+      "Only NGG PAMs (standard SpCas9), on both strands.",
+      `Up to ${r ? r.max_mismatch : MAX_MISMATCH} substitutions, and no bulges (insertions or deletions).`,
+      "So it reaches only 7.9% of CHANGE-seq and 56.0% of GUIDE-seq off-targets. Every score is blind to the rest.",
+    ]],
+    ["What the scores mean", false, [
+      "They rank sites and guides. They are not probabilities and not a safety decision.",
+      "The model is uncalibrated (trained on 47.5% positives, tested on 6.6%). CFD's PAM term is always 1.0 here.",
+      "The three scorers agree only moderately on which guide is riskiest, so every column in the tool sorts.",
+    ]],
+    ["What the evidence supports", false, [
+      "CFD and the model both beat MIT at ranking real off-targets.",
+      "We cannot show that the model beats CFD: 58 test guides, overlap with training, intervals that include zero.",
+      "Chromatin accessibility is linked to real off-targets but did not improve ranking.",
+      "We ran no wet-lab experiment: evaluation uses published data. Results expire after 24 hours.",
+    ]],
+  ];
+  $("#limGrid").innerHTML = groups.map(([title, hot, items]) =>
+    `<div class="group${hot && !toy ? " hot" : ""}"><h3>${title}</h3><ul>${items.map((i) => `<li>${i}</li>`).join("")}</ul></div>`).join("");
+
+  $("#openWorkbench").href = `/?spacer=${encodeURIComponent(state.guide)}`;
+  const gene = $("#openGene"), key = thisStack();
+  gene.hidden = !(key && STACKS[key].gene);
+  if (!gene.hidden) {
+    gene.href = `/?gene=${STACKS[key].gene}`;
+    gene.textContent = `Design guides for ${STACKS[key].gene} (a chromosome 22 gene)`;
   }
-  if (r && r.searched_contigs) {
-    items.push(["", `A guide can only be called clean in the sequences that were searched: ${r.searched_contigs.map(esc).join(" and ")}.`]);
-  }
-  if (r) {
-    items.push(["", `The search accepts only NGG PAMs, on both strands, with up to ${r.max_mismatch} substitutions.`]);
-  }
-  items.push(["", "Three scorers answer the same question in different ways. They are ranking aids for choosing between guides, not a validated safety decision."]);
-  $("#limits").innerHTML = items.map(([cls, text]) => `<li class="${cls}">${text}</li>`).join("");
 }
 
 /* --------------------------------------------------------------- the deck */
@@ -350,7 +435,7 @@ function adopt(job) {
 
 function renderAll() {
   renderIntro(); renderIdea(); renderPipeline();
-  renderEngine(); renderFound(); renderCompare(); renderScores(); renderLimits();
+  renderEngine(); renderIndex(); renderFound(); renderCompare(); renderScores(); renderDiff(); renderLimits();
 }
 
 function choose(index) {
@@ -402,7 +487,34 @@ async function runGuide(guide) {
   }
 }
 
+/* Run an example.  Same stack: search in place.  The other stack lives on its
+   own port, so open its copy of this page with the guide already set -- after
+   checking that it is actually running, so a dead port never becomes a blank
+   browser error in front of the class. */
+async function runExample(key) {
+  const target = STACKS[key], msg = $("#exMsg");
+  msg.textContent = "";
+  if (thisStack() === key) {
+    $("#guideInput").value = target.guide;
+    go(0);
+    await runGuide(target.guide);
+    return;
+  }
+  const url = stackURL(key, `/present.html?spacer=${target.guide}`);
+  try {
+    await fetch(stackURL(key, "/readyz"), { mode: "no-cors" });
+  } catch {
+    msg.textContent = key === "human"
+      ? "The chromosome 22 stack is not running. Start it (see the README), then press this again."
+      : "The toy stack is not running. Start it (see the README), then press this again.";
+    return;
+  }
+  location.href = url;
+}
+
 function wire() {
+  $("#exToy").addEventListener("click", () => runExample("toy"));
+  $("#exHuman").addEventListener("click", () => runExample("human"));
   $("#prev").addEventListener("click", () => go(state.slide - 1));
   $("#next").addEventListener("click", () => go(state.slide + 1));
   window.addEventListener("scroll", track, { passive: true });
@@ -444,6 +556,8 @@ function wire() {
 (async function start() {
   const query = new URLSearchParams(location.search);
   const guide = (query.get("spacer") || "").trim().toUpperCase();
+  const own = thisStack();
+  if (own) state.guide = STACKS[own].guide;       // each stack opens on its own example
   if (/^[ACGT]{20}$/.test(guide)) state.guide = guide;
   if (query.get("view") === "helix") state.view = "helix";
   if (query.get("theme") === "light") document.documentElement.dataset.theme = "light";
