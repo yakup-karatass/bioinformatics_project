@@ -19,3 +19,4 @@ __pycache__
 *.so
 *.md
 !README.md
+.claude
