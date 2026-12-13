@@ -12,6 +12,7 @@
 <header class="bar">
   <span class="bar-name">CRISPR guide off-target search</span>
   <span class="bar-end">
+    <span class="pill pill-index" id="indexPill" data-kind="unknown"><i></i><span id="indexPillText">index not loaded yet</span></span>
     <span class="pill" id="health" data-state="unknown"><i></i><span id="healthText">checking the API</span></span>
     <a class="bar-link" href="/">Full workbench</a>
     <button class="bar-btn" id="themeBtn" type="button" aria-label="Switch between dark and light">Light / dark</button>
@@ -37,7 +38,14 @@
       <button type="submit" class="btn">Search this guide</button>
       <span class="form-msg" id="formMsg" role="status" aria-live="polite"></span>
     </form>
+    <div class="examples" id="examples">
+      <span class="ex-label">Run an example directly</span>
+      <button type="button" class="btn" id="exToy">Toy genome example</button>
+      <button type="button" class="btn btn-human" id="exHuman">Human chromosome 22 example</button>
+      <span class="form-msg" id="exMsg" role="status" aria-live="polite"></span>
+    </div>
     <p class="answer" id="answerLine" role="status" aria-live="polite">Waiting for the search…</p>
+    <p class="index-line" id="indexLine"></p>
   </section>
 
   <!-- 2 ------------------------------------------------------------- -->
@@ -136,12 +144,53 @@
     <p class="note">These figures come from the project's own evaluation (<code>ml/</code>), not from the live search. Intervals resample guides, not sites.</p>
   </section>
 
-  <!-- 9 ------------------------------------------------------------- -->
-  <section class="slide" id="s-limits" data-title="Scope">
+  <!-- 9 : model versus CFD -------------------------------------------- -->
+  <section class="slide" id="s-diff" data-title="Model versus CFD">
+    <h2>Where our model departs from CFD, and which way the results differ</h2>
+    <div class="two">
+      <table class="vs">
+        <thead><tr><th></th><th>CFD (published)</th><th>Our model</th></tr></thead>
+        <tbody>
+          <tr><th>Built from</th><td>Published measurements of cutting: a fixed table of 240 mismatch weights and 16 PAM weights</td><td>Learned from CHANGE-seq off-target data, trained for this project</td></tr>
+          <tr><th>Combining mismatches</th><td>Multiplies one weight per mismatch. Each counts on its own</td><td>Reads the whole 20-position pattern, so neighbouring mismatches can count differently from isolated ones</td></tr>
+          <tr><th>PAM</th><td>Scored (always 1.0 here, because only NGG is searched)</td><td>Not encoded</td></tr>
+          <tr><th>Output</th><td>0 to 1, on a published scale</td><td>0 to 1, uncalibrated: trained on 47.5% positives, tested on 6.6%</td></tr>
+          <tr><th>Why this score?</th><td>Readable: it is a lookup table</td><td>Only through attention weights per position</td></tr>
+        </tbody>
+      </table>
+      <div>
+        <ul class="claims plain">
+          <li><b>Over all pairs of sites (AUROC)</b>the model is ahead: 0.901 against 0.871.</li>
+          <li><b>At the top of the ranking (AUPRC), where guide choice happens</b>CFD is marginally ahead: 0.433 against 0.431.</li>
+          <li><b>With the test guides withheld from training</b>the model's AUPRC falls to 0.373, the level of MIT.</li>
+        </ul>
+        <p class="live-title" id="diffTitle"></p>
+        <div id="diffLive"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 10 : why they cannot be separated -------------------------------- -->
+  <section class="slide" id="s-cannot" data-title="Why we cannot separate them">
+    <h2>Why our tests cannot tell the model and CFD apart</h2>
+    <ul class="why">
+      <li><b>Few test guides.</b> 58 guides and 851 real off-target sites. The intervals are wide: model AUPRC 0.32 to 0.58, CFD 0.37 to 0.50.</li>
+      <li><b>The gap sits inside the noise.</b> Model minus CFD: AUPRC +0.014 (from -0.126 to +0.142); AUROC +0.031 (from -0.001 to +0.061, p = 0.066).</li>
+      <li><b>The sign is unstable.</b> On the full sample the AUPRC difference is -0.002; across resamples it averages +0.014. A difference that changes sign is not a difference.</li>
+      <li><b>Overlap with training.</b> All 58 test guides also appear in the training assay. Withhold them and the apparent tie disappears (AUROC p = 0.357).</li>
+      <li><b>Different assays.</b> Trained on test-tube data, tested in cells, where most real off-targets are close matches.</li>
+      <li><b>The engine sees only part of the truth.</b> Only 56.0% of GUIDE-seq off-targets are reachable (NGG only, no bulges, up to 4 substitutions). Every score is blind to the rest.</li>
+    </ul>
+    <p class="note">What would settle it: more test guides that the model has never seen, measured in the same assay. More analysis of the same 58 guides cannot.</p>
+  </section>
+
+  <!-- 11 : scope and limits ------------------------------------------- -->
+  <section class="slide" id="s-limits" data-title="Scope and limits">
     <h2>What this shows, and what it does not</h2>
-    <ul class="limits" id="limits"></ul>
+    <div class="groups" id="limGrid"></div>
     <div class="links">
       <a class="btn" id="openWorkbench" href="/">Open the full workbench with this guide</a>
+      <a class="btn btn-quiet" id="openGene" href="/" hidden>Design guides for a gene on this index</a>
       <a class="btn btn-quiet" href="/docs">API documentation</a>
     </div>
   </section>

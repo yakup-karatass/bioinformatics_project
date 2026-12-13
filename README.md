@@ -67,9 +67,11 @@ substitutions crossed and the seed ones counted. A genome browser zooms from the
 whole gene down to single bases, with the guide drawn under the reference and
 differing bases highlighted.
 
-**6. Presents itself.** `/present.html` is a nine-slide walkthrough of the idea,
-the pipeline, the search algorithm, the results, the comparison, the scores and
-the evaluation, driven by live results from the API.
+**6. Presents itself.** `/present.html` is an eleven-slide walkthrough of the idea,
+the pipeline, the search algorithm, the results, the comparison, the scores, the
+evaluation, how the model departs from CFD, and a complete statement of limits,
+driven by live results from the API. Two buttons on the first slide run a ready
+example: one on the toy genome, one on human chromosome 22.
 
 **7. Runs reliably.** Duplicate requests are coalesced, results are cached by a
 hash of the guide, mismatch limit, index and scoring version, jobs can be
@@ -212,10 +214,11 @@ to select it. Zoomed in far enough, the reference letters appear with the guide
 aligned beneath them and the differing letters in red. It reads only what the API
 returns and contacts no external genome service.
 
-**Presentation.** Nine full-screen slides. Arrow keys move between slides, `[` and
+**Presentation.** Eleven full-screen slides. Arrow keys move between slides, `[` and
 `]` change the matching site, `V` switches between side-by-side letters and the
 double helix, and a button switches between dark and light. Every number is read
-from the live API. The model slide quotes the project's own evaluation.
+from the live API. The model slides quote the project's own evaluation. A pill in the top bar always
+states which index the page is searching (toy genome or chromosome 22 only).
 
 ```text
 http://localhost:8000/present.html?spacer=GAGTCCGAGCAGAAGAAGAA&slide=5&view=helix
@@ -342,10 +345,51 @@ This **overwrites the index volume** of the Compose project you run it in. To ke
 a toy index and a chromosome 22 index side by side, give each its own project name
 with `docker compose -p <name> ...`.
 
+**Demo setup with both stacks side by side.** The toy stack uses port 8000 and a
+chromosome 22 stack uses port 8001 (`API_PORT`). The two example buttons on the
+first slide switch between them, so start both before presenting:
+
+```bash
+# toy (port 8000)
+CRISPR_ASSEMBLY=toy CRISPR_INDEX_ID=toy-round2 CRISPR_INDEX_CONTIGS=toy1,toy2 \
+  docker compose -p yakup_acceptance up -d
+# chromosome 22 (port 8001); build its index first, in its own project
+FASTA_NAME=chr22.fa docker compose -p crispr_chr22 --profile tools run --rm index-builder
+API_PORT=8001 CRISPR_ASSEMBLY=GRCh38 CRISPR_INDEX_ID=chr22-v1 CRISPR_INDEX_CONTIGS=chr22 \
+  docker compose -p crispr_chr22 up -d
+```
+
+The chromosome 22 example guide `CTCCTTCTCACTGCGTGAGG` lies in the gene NEFH: it has
+one exact match and five off-target sites with substitutions. If you switch git
+branches, recreate the api container (`up -d --force-recreate api`), because the
+static files are bind-mounted.
+
 `CRISPR_ASSEMBLY` and `CRISPR_INDEX_ID` are labels and cache keys. They do not
 choose the reference: the index in the volume does. Change `CRISPR_INDEX_ID`
 whenever the index contents change, and set `CRISPR_INDEX_CONTIGS` so results state
 what was searched. Whole GRCh38 needs more than 100 GB of RAM to index.
+
+### Limits, stated plainly
+
+- **Only chromosome 22 is searched** on the human stack, because indexing the whole
+  human genome needs more than 100 GB of RAM. A guide is only "clean" in what was
+  searched; off-targets on other chromosomes are not seen.
+- **Search reach:** NGG PAMs, both strands, at most 4 substitutions, no bulges. It
+  reaches 7.9% of CHANGE-seq and 56.0% of GUIDE-seq off-targets; every score is
+  blind to the rest.
+- **Model versus CFD.** CFD multiplies one published weight per mismatch (and a PAM
+  term, always 1.0 here). The model reads the whole 20-position pattern, so it can
+  weigh neighbouring mismatches differently. Across all site pairs the model is
+  ahead (AUROC 0.901 against 0.871); at the top of the ranking, where guide choice
+  happens, CFD is marginally ahead (AUPRC 0.433 against 0.431).
+- **We cannot show a real difference** between them: the test is 58 guides (851
+  positives); the AUPRC difference is +0.014 with a 95% interval of -0.126 to
+  +0.142 (p = 0.954), and the AUROC difference +0.031 (-0.001 to +0.061, p = 0.066).
+  Test guides overlap training guides; with them withheld the model's AUPRC falls
+  to 0.373, the level of MIT. The model is also uncalibrated (47.5% positives in
+  training, 6.6% in test).
+- The toy genome has planted answers: it proves the search is correct, not that it
+  works on real DNA. No wet-lab experiment was run; results expire after 24 hours.
 
 ---
 
