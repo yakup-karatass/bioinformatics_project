@@ -1,488 +1,358 @@
-# CRISPR-Cas9 gRNA Off-Target Search Engine
+# CRISPR-Cas9 Guide Design and Off-Target Search
 
-This project is an asynchronous prototype for finding SpCas9 (NGG PAM)
-off-targets with up to four substitutions. A client sends a 20-nt guide to the
-API; FastAPI queues the work; Celery runs the scan; and a C++/SeqAn3 engine
-searches a prebuilt genome index in worker memory.
+A web application and API that answers one question about a CRISPR guide:
+**where else in the genome will it cut?**
+
+Give it a gene symbol or a 20-letter guide. It designs candidate guides, searches
+an indexed genome for every site that matches the guide or nearly matches it,
+scores how risky each site is with three different scorers, and shows the result
+as an interactive alignment, a double helix, a genome browser and charts.
 
 ```text
-Client -> FastAPI -> Redis -> Celery worker -> C++/SeqAn3 index -> scored result
+Browser -> FastAPI -> Redis queue -> Celery worker -> C++ / SeqAn3 FM-index
+                                                    -> MIT + CFD + CNN-BiLSTM scoring
+                                                    -> JSON result -> interactive page
 ```
 
-The completed result contains genomic coordinates, strand, PAM, mismatch
-count, per-site MIT and CFD scores, an optional ONNX model score and attention,
-and aggregate MIT guide specificity. These are research-ranking outputs, not
-clinical advice.
+This is a research and teaching prototype. Its scores rank off-target risk; they
+are not a clinical safety decision.
 
-## Current project status
+---
 
-Both halves of the project are in place. Yakup's engine, API orchestration,
-Docker workflow, MIT scoring and toy validation; Büşra's CFD scoring, trained
-model, gene-to-guides design endpoint and web interface. The tool now takes a
-gene symbol and returns candidate guides ranked by a genome scan.
+## Contents
 
-Read these documents before making changes:
+1. [What it does](#what-it-does)
+2. [Scope and limits](#scope-and-limits)
+3. [How it works](#how-it-works)
+4. [The scorers and how well they work](#the-scorers-and-how-well-they-work)
+5. [The web interface](#the-web-interface)
+6. [API reference](#api-reference)
+7. [Run it](#run-it)
+8. [Run against human chromosome 22](#run-against-human-chromosome-22)
+9. [Tests](#tests)
+10. [Configuration](#configuration)
+11. [Repository layout](#repository-layout)
+12. [Stop and reset](#stop-and-reset)
+13. [Credits](#credits)
 
-- [Current project report 2](CURRENT_PROJECT_REPORT2.md): the current state of
-  the whole project, what each component does, and what is verified.
-- [Scoring and machine learning report](ML_PIPELINE_REPORT.md): CFD
-  verification, the model, chromatin accessibility, and what the evaluation
-  does and does not establish.
-- [Yakup handover](HANDOVER_YAKUP.md): what changed in the backend, the
-  updated result contract, and open work.
-- [Current project report](CURRENT_PROJECT_REPORT.md) and
-  [Büşra handover](HANDOVER_BUSRA.md): the state at the first handover. Still
-  accurate about the engine and the operational details; superseded on
-  scoring.
-- [Project summary](PROJECT_SUMMARY.md): detailed design decisions and native
-  engine background.
-- [Yakup reliability report](YAKUP_RELIABILITY_REPORT.md): dependency audit,
-  backend fixes, checks performed, and remaining acceptance work.
+---
 
-## Requirements
+## What it does
 
-- CachyOS/Arch Linux for the supplied setup script.
-- Internet access for first-time package and source downloads.
-- `sudo` access for system packages and Docker service setup.
-- About 16 GB RAM for the toy/chr22 workflows. Do **not** attempt full GRCh38
-  indexing on a 16 GB computer; it needs more than 100 GB peak RAM.
+**1. Designs guides from a gene symbol.** `HBB`, `EMX1`, `TP53` and so on are
+resolved through Ensembl (UCSC if Ensembl is unreachable). The tool takes the
+canonical transcript, lists every 20-letter stretch in its exons that is followed
+by an NGG PAM, and attaches GC content, position along the transcript, a
+rule-based filter score and warnings (extreme GC, poly-T, a C at the 3' end).
+HBB returns 121 candidates.
 
-Production API/worker, native-build, and security-audit Python dependencies are
-exact pins in the root [`requirements.txt`](requirements.txt). Optional test
-dependencies are in `requirements-dev.txt`. The model training and analysis
-scripts use the separately pinned `requirements-ml.txt` so PyTorch, pandas,
-SciPy, scikit-learn and pyBigWig do not inflate production images. Run the ML
-pipeline in a Python 3.11 environment:
+**2. Searches a genome for every near-match.** A guide goes to a queued worker
+that searches a prebuilt FM-index for sites within up to four substitutions, on
+both strands, and keeps only those with a valid NGG PAM. Each hit carries its
+coordinates, strand, PAM, mismatch count and an alignment string.
+
+**3. Scores every site three ways.** MIT (Hsu et al. 2013), CFD (Doench et al.
+2016) and a CNN-BiLSTM model trained for this project, which also reports which
+guide positions it relied on (attention). Each guide also gets one aggregate MIT
+specificity score from 0 to 100.
+
+**4. Ranks guides by what the scan found.** `Scan top N` runs a batch search over
+the shortlist and re-ranks it by measured specificity, with off-target count,
+worst CFD and worst model score per guide. Every column sorts.
+
+**5. Lets you see the match.** The guide is drawn as a base-paired duplex and as a
+double helix, with the PAM, the seed region and the Cas9 cut marked. Any
+off-target site can be aligned against the guide letter by letter, with
+substitutions crossed and the seed ones counted. A genome browser zooms from the
+whole gene down to single bases, with the guide drawn under the reference and
+differing bases highlighted.
+
+**6. Presents itself.** `/present.html` is a nine-slide walkthrough of the idea,
+the pipeline, the search algorithm, the results, the comparison, the scores and
+the evaluation, driven by live results from the API.
+
+**7. Runs reliably.** Duplicate requests are coalesced, results are cached by a
+hash of the guide, mismatch limit, index and scoring version, jobs can be
+followed by polling or server-sent events, and 70 tests cover scoring, the job
+lifecycle and the result contract.
+
+---
+
+## Scope and limits
+
+What it covers:
+
+- SpCas9 with an **NGG PAM**, a 20-letter guide, **both strands**, up to **4
+  substitutions** (the default is 3).
+- Gene lookup for human genes through Ensembl or UCSC.
+- Any genome you can index. Validated on a synthetic toy genome and on human
+  chromosome 22.
+
+What it does not cover, and the page says so wherever it matters:
+
+- **No bulges** (insertions or deletions between guide and site) and **no
+  non-NGG PAMs**. Within the project's training data the engine can reach only
+  7.9% of CHANGE-seq off-targets and 56.0% of GUIDE-seq off-targets. Everything
+  it misses is invisible to every score.
+- **A guide is only clean where the index looked.** Results state the searched
+  contigs. Indexing a whole GRCh38 needs more than 100 GB of RAM, so chromosome
+  22 is the largest real target on a 16 GB computer.
+- **The toy index is synthetic.** Its coordinates and scores are not biological.
+  The interface flags it.
+- **Scores rank, they do not predict probabilities.** The model was trained on
+  47.5% positives and tested on 6.6%, so its output is uncalibrated.
+- **No statistical difference is established between CFD and the trained model.**
+  Only their advantage over MIT is.
+- **Results are temporary.** Job results live in Redis for 24 hours. Export the
+  CSV if you need a record.
+
+---
+
+## How it works
+
+**Search.** `build_index` turns a FASTA file into an FM-index (SeqAn3, C++). Each
+worker loads it read-only into memory and shares it across threads. A search looks
+the 20-letter guide up in the index, allowing up to the requested number of
+substitutions, on the forward strand and on its reverse complement. The index
+means the genome is never compared with the guide one position at a time. Each
+candidate is then checked for a valid PAM.
+
+**Job lifecycle.** The page sends the guide to FastAPI, which validates it and
+answers at once with a job ID. The job waits in Redis; a Celery worker runs the
+search and the scoring and stores the result. The page polls the job or follows
+its event stream until it is `DONE`. Job IDs are content-addressed: the same
+guide, mismatch limit, assembly, index ID and scoring version always map to the
+same job.
+
+**Coordinates.** Hits use 0-based half-open coordinates. `target` and `pam` are
+written 5' to 3' on the guide's strand, so a minus-strand hit reads as the guide
+reads it, not as the forward reference does.
+
+**Guide geometry.** A guide is 20 positions. The PAM follows position 20. Cas9
+cuts bluntly between positions 17 and 18, three letters from the PAM. Positions
+11 to 20 are the **seed**, where a difference is tolerated least.
+
+---
+
+## The scorers and how well they work
+
+| Score | Range | Source |
+| --- | --- | --- |
+| `mit_score` | 0 to 100 | Hsu et al. 2013 position-weighted mismatch penalty. |
+| `cfd_score` | 0 to 1 | Doench et al. 2016. Also weights *which* letters are paired, not just where. |
+| `model_score` | 0 to 1 | CNN-BiLSTM with attention, trained for this project. |
+| `mit_guide_specificity` | 0 to 100 | Aggregate for the whole guide. Higher means fewer risky look-alikes. |
+
+For the three per-site scores, higher means higher predicted off-target activity.
+
+**Verification.** The CFD implementation matches a port of the CRISPOR reference
+on 50,000 random triples (maximum deviation 5e-7). The MIT implementation matches
+CRISPOR on 20,000 random targets (maximum deviation 5e-5).
+
+**The model.** Each site is encoded as a 20 by 16 grid (one column per position,
+one row per guide-letter and genome-letter pairing). Two 1D convolutions read
+local context, a bidirectional LSTM carries information along the guide, and
+additive attention pools positions and shows what the model used. It has 68,929
+parameters and trains in under a minute on a CPU. It was trained on CHANGE-seq
+data from CRISPR-Bulge and tested on a different assay, GUIDE-seq (58 guides, 851
+real off-target sites).
+
+| Scorer | AUROC | 95% interval |
+| --- | ---: | --- |
+| Mismatch count | 0.709 | 0.687 to 0.748 |
+| MIT | 0.808 | 0.786 to 0.858 |
+| CFD | 0.871 | 0.850 to 0.889 |
+| CNN-BiLSTM | 0.901 | 0.873 to 0.927 |
+
+Intervals come from resampling guides, not sites, because sites under one guide
+are not independent.
+
+What the evaluation supports:
+
+- CFD and the model both beat MIT at ranking real off-targets.
+- The model still beats MIT when the test guides are withheld from its training.
+- Its attention rises toward the PAM and agrees with the independently measured
+  MIT position weights (Spearman r = 0.89), and that pattern disappears when the
+  training labels are shuffled.
+- All three scorers' guide-level risk tracks the off-target burden GUIDE-seq
+  measured (Spearman rho 0.52 to 0.67).
+
+What it does not support: that the model beats CFD (inside the margin of error),
+and that chromatin accessibility improves ranking. Accessibility is associated
+with real cellular off-target activity (1.26 times higher, p = 3e-9, with an
+in-vitro control showing no effect) but adding it to the scorers did not help.
+
+---
+
+## The web interface
+
+With the stack running, open **http://localhost:8000**.
+
+| Page | Purpose |
+| --- | --- |
+| `/` | The working tool: gene lookup, candidate table, genome browser, scans, charts, CSV. |
+| `/present.html` | The slide-style walkthrough for explaining the project. |
+| `/docs` | Interactive API documentation. |
+
+**Working tool.** Enter a gene, review the candidates, select one to mark its cut
+site in the genome browser, and scan it. The scan result includes the duplex and
+helix views, a three-frame codon track, the guide-versus-site alignment, the
+off-target table (exportable as CSV), a mismatch-count chart, the model's
+attention per position and a chromosome map of every match. Selecting a base,
+codon or attention bar highlights that position in every panel at once. Every
+chart has a table view. A scan can be started from a link:
+
+```text
+http://localhost:8000/?gene=HBB
+http://localhost:8000/?spacer=GAGTCCGAGCAGAAGAAGAA
+```
+
+**Genome browser.** Scroll or use the buttons to zoom, drag to pan, click a guide
+to select it. Zoomed in far enough, the reference letters appear with the guide
+aligned beneath them and the differing letters in red. It reads only what the API
+returns and contacts no external genome service.
+
+**Presentation.** Nine full-screen slides. Arrow keys move between slides, `[` and
+`]` change the matching site, `V` switches between side-by-side letters and the
+double helix, and a button switches between dark and light. Every number is read
+from the live API. The model slide quotes the project's own evaluation.
+
+```text
+http://localhost:8000/present.html?spacer=GAGTCCGAGCAGAAGAAGAA&slide=5&view=helix
+```
+
+The interface is plain HTML, CSS and JavaScript in `api/app/static`, with no build
+step. The directory is mounted into the API container, so editing it needs only a
+page refresh.
+
+---
+
+## API reference
+
+Base path `/api/v1/grna`.
+
+| Method and path | Purpose |
+| --- | --- |
+| `POST /search` | Submit one guide. Body: `{"query": "<20 letters>", "max_mismatch": 0-4}`. Returns a job ID. |
+| `POST /search/batch` | Submit up to 100 guides at once. |
+| `GET /jobs/{job_id}` | Job status (`QUEUED`, `RUNNING`, `DONE`, `FAILED`) and, when done, the result. |
+| `GET /jobs/{job_id}/events` | The same job as a server-sent event stream. |
+| `POST /design` | Body: `{"gene": "HBB"}`. Returns candidate guides and the reference sequence it fetched. |
+| `GET /healthz`, `GET /readyz` | Liveness, and readiness (checks Redis). |
+
+Each hit in a result:
+
+| Field | Meaning |
+| --- | --- |
+| `chrom`, `start`, `end` | Contig and 0-based half-open coordinates. |
+| `strand` | `+` or `-`. |
+| `target`, `pam` | The site and its PAM, 5' to 3' on the guide's strand. |
+| `mismatches` | Substitutions from the guide, 0 to 4. |
+| `alignment` | `\|` per matching letter, `X` per substitution. |
+| `mit_score`, `cfd_score` | The two published scores. |
+| `model_score`, `attention` | The trained model's score and 20 per-position weights. Absent if the model did not load. |
+
+The result also carries `n_hits`, `hits_by_mismatch`, `assembly`, `index_id`,
+`searched_contigs`, `elapsed_s`, and `scoring` (which scorers ran, their versions,
+and `mit_guide_specificity`).
+
+---
+
+## Run it
+
+You need **Docker with Compose** and about 16 GB of RAM. Nothing else is required to
+run the project; Docker builds the C++ engine for you.
+
+All commands run from the repository root.
+
+### Linux, macOS, or Windows with WSL2
+
+On Windows, install WSL2 (`wsl --install -d Ubuntu`) and Docker Desktop with WSL
+integration enabled, keep the repository in the WSL home directory (not under
+`/mnt/c`), and run the commands below in the Ubuntu terminal. `docker version`
+must show both a **Client** and a **Server** section.
 
 ```bash
-python3.11 -m venv .venv-ml
-.venv-ml/bin/python -m pip install -r requirements-ml.txt
-```
-
-## First-time CachyOS setup
-
-From the repository root, run:
-
-```bash
-bash scripts/setup_cachyos.sh
-```
-
-The script installs CMake, pip, Docker, Docker Compose, compiler tools, and
-compression libraries; loads Docker networking modules; creates a project-local
-Python 3.11 environment; installs pinned dependencies; downloads SeqAn3 v3.3.0;
-builds the engine; and runs native plus Python tests.
-
-If the script reports a newer installed kernel, reboot first, then run it again:
-
-```bash
-sudo reboot
-```
-
-After setup, open a new terminal or activate the Docker group in the current
-one:
-
-```bash
-newgrp docker
-docker version
-```
-
-`docker version` must show both a **Client** and a **Server** section.
-
-## Windows setup (Büşra)
-
-The recommended Windows environment is **WSL2 + Docker Desktop**. The native
-SeqAn3 engine is developed and tested with a Linux C++ toolchain; do not try to
-build it with Visual Studio/MSVC. WSL2 provides the same Bash/Docker workflow
-used by this README.
-
-### 1. Install WSL2 and Docker Desktop
-
-Open **PowerShell as Administrator** and install Ubuntu if WSL2 is not already
-available:
-
-```powershell
-wsl --install -d Ubuntu
-```
-
-Restart Windows if prompted, then complete Ubuntu's first-run username and
-password setup. Install Docker Desktop for Windows and, in Docker Desktop:
-
-1. Enable **Use the WSL 2 based engine**.
-2. Open **Settings -> Resources -> WSL Integration**.
-3. Enable integration for the Ubuntu distribution used for this project.
-4. Apply changes and wait for Docker Desktop to finish starting.
-
-### 2. Put the repository in the WSL Linux filesystem
-
-Open the Ubuntu/WSL terminal and clone or copy the repository under your Linux
-home directory. This is faster and avoids Windows-file-permission issues:
-
-```bash
-cd ~
-git clone <repository-url> bioinformatics_project
-cd ~/bioinformatics_project
-```
-
-If the repository was supplied as a folder rather than a Git URL, copy it into
-`~/bioinformatics_project` from WSL. Avoid running builds directly under
-`/mnt/c/...` when possible.
-
-Verify Docker Desktop is accessible inside WSL:
-
-```bash
-docker version
-```
-
-It must show both **Client** and **Server** sections. If it only shows Client,
-start Docker Desktop and re-check WSL Integration settings.
-
-### 3. Run the Docker toy workflow in WSL
-
-The CachyOS setup script uses Pacman and should **not** be run in Ubuntu/WSL.
-For Büşra's Docker-based development workflow, create the synthetic FASTA,
-then use the standard Docker commands:
-
-```bash
+# 1. Make the small synthetic genome (about 4 Mb, with planted target sites)
 python3 scripts/prepare_fasta.py toy
+
+# 2. Build the images
 docker compose build
+
+# 3. Build the genome index into a Docker volume
 FASTA_NAME=toy.fa docker compose --profile tools run --rm index-builder
-CRISPR_ASSEMBLY=toy CRISPR_INDEX_ID=toy-v1 docker compose up -d --force-recreate redis api worker
-docker compose ps
+
+# 4. Start Redis, the API and the worker
+CRISPR_ASSEMBLY=toy CRISPR_INDEX_ID=toy-v1 CRISPR_INDEX_CONTIGS=toy1,toy2 \
+  docker compose up -d redis api worker
+
+# 5. Check it
+curl -s http://localhost:8000/readyz        # {"status":"ready"}
 ```
 
-Open `http://localhost:8000/healthz` in a Windows browser, or test from WSL:
+Then open **http://localhost:8000**.
 
-```bash
-curl -s http://localhost:8000/healthz
-curl -i http://localhost:8000/readyz
-```
+On CachyOS or Arch, `bash scripts/setup_cachyos.sh` installs the toolchain and also
+builds and tests the native engine outside Docker.
 
-`/healthz` confirms that the API process is running. `/readyz` also checks
-Redis and returns HTTP 503 if the API cannot accept and track jobs. Continue
-with the search-job commands in [Submit and retrieve a search job](#submit-and-retrieve-a-search-job).
-
-### 4. Optional: native engine development in WSL
-
-Docker is enough to run the project. Only install native build tools if Büşra
-will change C++ engine code or run the standalone native test:
-
-```bash
-sudo apt update
-sudo apt install -y build-essential cmake git python3-venv python3-pip zlib1g-dev libbz2-dev
-python3 -m venv .setup-venv
-.setup-venv/bin/python -m pip install --upgrade pip uv
-.setup-venv/bin/uv venv --clear --seed .venv --python 3.11
-.venv/bin/python -m pip install -r requirements.txt
-mkdir -p .deps
-git clone --recurse-submodules --depth 1 --branch 3.3.0 https://github.com/seqan/seqan3.git .deps/seqan3
-PATH="$PWD/.venv/bin:$PATH" cmake -S engine -B build -DCMAKE_BUILD_TYPE=Release \
-  -Dseqan3_DIR="$PWD/.deps/seqan3/build_system" \
-  -Dpybind11_DIR="$(.venv/bin/python -m pybind11 --cmakedir)" \
-  -DPYTHON_EXECUTABLE="$PWD/.venv/bin/python"
-cmake --build build -j"$(nproc)"
-.venv/bin/python scripts/test_engine.py --module-dir build --fasta data/fasta/toy.fa --rebuild
-```
-
-### PowerShell Docker-only equivalents
-
-If Büşra runs Docker Compose from PowerShell rather than WSL, environment
-variables use this syntax. The repository must still contain `data/fasta/toy.fa`:
-
-```powershell
-$env:FASTA_NAME = "toy.fa"
-docker compose --profile tools run --rm index-builder
-$env:CRISPR_ASSEMBLY = "toy"
-$env:CRISPR_INDEX_ID = "toy-v1"
-docker compose up -d --force-recreate redis api worker
-```
-
-Use WSL for `scripts/setup_cachyos.sh`, native C++ compilation, and other Bash
-commands. PowerShell is suitable for Docker commands only.
-
-## Validate the native engine without Docker
-
-The setup script runs these checks automatically. Run them again after changing
-C++ search code, scoring code, or the toy generator:
-
-```bash
-.venv/bin/python scripts/prepare_fasta.py toy
-.venv/bin/python scripts/test_engine.py --module-dir build --fasta data/fasta/toy.fa --rebuild
-.venv/bin/python -m unittest discover -s tests -v
-```
-
-Expected native result: `ALL OK`. The toy test validates forward and reverse
-strands, NGG PAM filtering, 0--4 mismatches, invalid input rejection, and
-repeated-search memory stability.
-
-## Start the full stack with the toy genome
-
-Run every command from the repository root in a terminal where `docker version`
-works.
-
-### 1. Build images
-
-```bash
-docker compose build
-```
-
-Re-run this command whenever a Dockerfile or `requirements.txt` changes. To
-rebuild only the API after changing dependencies:
-
-```bash
-docker compose build api
-docker compose up -d --force-recreate api
-```
-
-### 2. Build the toy genome index
-
-The setup script creates `data/fasta/toy.fa`. If absent, create it with
-`.venv/bin/python scripts/prepare_fasta.py toy`.
-
-```bash
-FASTA_NAME=toy.fa docker compose --profile tools run --rm index-builder
-```
-
-Expected final message:
-
-```text
-index written to /data/index
-```
-
-The index is stored in Docker's `genome_index` volume, not in Git.
-
-### 3. Start Redis, API, and worker
-
-```bash
-CRISPR_ASSEMBLY=toy CRISPR_INDEX_ID=toy-v1 docker compose up -d --force-recreate redis api worker
-docker compose ps
-```
-
-`CRISPR_ASSEMBLY=toy` makes result metadata truthful for the synthetic index.
-For a real GRCh38-based index, use `CRISPR_ASSEMBLY=GRCh38` or omit the variable
-because `GRCh38` is the default.
-
-Expected service state:
-
-- `redis`: `healthy`
-- `api`: `Up`, listening on port `8000`
-- `worker`: `Up`
-
-Inspect startup logs if a service is not healthy:
-
-```bash
-docker compose logs --tail=100 worker
-docker compose logs --tail=100 api
-```
-
-The worker log should contain `celery@... ready.` and no index-load exception.
-
-## Submit and retrieve a search job
-
-Confirm API health:
-
-```bash
-curl -s http://localhost:8000/healthz
-```
-
-Expected response:
-
-```json
-{"status":"ok"}
-```
-
-Submit a toy search with a four-mismatch limit:
+### Try a search from the command line
 
 ```bash
 curl -s -X POST http://localhost:8000/api/v1/grna/search \
   -H "Content-Type: application/json" \
   -d '{"query":"GAGTCCGAGCAGAAGAAGAA","max_mismatch":4}'
-```
-
-The response contains `job_id` and `status_url`. Retrieve the finished result
-by replacing `<job_id>`:
-
-```bash
+# copy the job_id from the answer:
 curl -s http://localhost:8000/api/v1/grna/jobs/<job_id>
 ```
 
-For the toy request above, a successful result has:
+On the toy genome this returns 5 hits: 2 exact (one on each strand), none at 1
+substitution, and one each at 2, 3 and 4. Exact hits score 100 and are left out of
+the specificity aggregate.
 
-```json
-{
-  "status": "DONE",
-  "result": {
-    "assembly": "toy",
-    "n_hits": 5,
-    "hits_by_mismatch": {"0": 2, "1": 0, "2": 1, "3": 1, "4": 1}
-  }
-}
+Gene design needs internet access. A gene such as HBB designs normally on the toy
+stack, but scanning one of its guides finds 0 hits, because the toy genome
+contains no human sequence. To see real off-targets for a gene, use chromosome 22
+below, or scan a guide that is planted in the toy genome as shown above.
+
+### Windows PowerShell (Docker commands only)
+
+```powershell
+python scripts/prepare_fasta.py toy
+docker compose build
+$env:FASTA_NAME = "toy.fa"
+docker compose --profile tools run --rm index-builder
+$env:CRISPR_ASSEMBLY = "toy"; $env:CRISPR_INDEX_ID = "toy-v1"; $env:CRISPR_INDEX_CONTIGS = "toy1,toy2"
+docker compose up -d redis api worker
 ```
 
-The result also contains `mit_score` on every hit and
-`scoring.mit_guide_specificity`. Exact hits score 100 but are excluded from the
-aggregate off-target-risk calculation.
+---
 
-## Run against hg38 chromosome 22
+## Run against human chromosome 22
 
-Use chromosome 22 for a realistic local validation target. It is much smaller
-than full GRCh38 but still represents genuine reference data.
+Chromosome 22 is a real reference small enough for a 16 GB computer.
 
 ```bash
-.venv/bin/python scripts/prepare_fasta.py chr22
+python3 scripts/prepare_fasta.py chr22          # downloads about 51 Mb
 FASTA_NAME=chr22.fa docker compose --profile tools run --rm index-builder
-CRISPR_ASSEMBLY=GRCh38 CRISPR_INDEX_ID=chr22-v1 docker compose up -d --force-recreate api worker
+CRISPR_ASSEMBLY=GRCh38 CRISPR_INDEX_ID=chr22-v1 CRISPR_INDEX_CONTIGS=chr22 \
+  docker compose up -d --force-recreate api worker
 ```
 
-Redis can remain running. Recreate API and worker together so both use the new
-cache namespace. Use the same API commands shown above after they restart.
-`CRISPR_ASSEMBLY` controls result metadata; `CRISPR_INDEX_ID` separates cache
-entries; building the index volume is what actually selects the searched
-reference.
+This **overwrites the index volume** of the Compose project you run it in. To keep
+a toy index and a chromosome 22 index side by side, give each its own project name
+with `docker compose -p <name> ...`.
 
-## Scores and output fields
+`CRISPR_ASSEMBLY` and `CRISPR_INDEX_ID` are labels and cache keys. They do not
+choose the reference: the index in the volume does. Change `CRISPR_INDEX_ID`
+whenever the index contents change, and set `CRISPR_INDEX_CONTIGS` so results state
+what was searched. Whole GRCh38 needs more than 100 GB of RAM to index.
 
-| Field | Meaning |
-| --- | --- |
-| `chrom`, `start`, `end` | Contig and 0-based half-open target coordinate. |
-| `strand` | `+` or `-` guide strand. |
-| `target` | 20-nt candidate in guide 5'->3' orientation. |
-| `pam` | PAM in guide orientation; accepted sites are NGG-compatible. |
-| `mismatches` | Hamming distance from query guide, 0--4. |
-| `alignment` | A pipe character per matching base, `X` per mismatch, in guide orientation. |
-| `mit_score` | MIT/Hsu predicted relative single-site cleavage activity, 0--100; higher means greater predicted risk. |
-| `cfd_score` | CFD (Doench et al. 2016), 0--1. Weights each mismatch by the RNA:DNA pair as well as its position. |
-| `model_score` | CNN-BiLSTM trained on CRISPR-Bulge, 0--1. Absent when the model did not load. |
-| `attention` | 20 weights, one per spacer position, showing what the model used for this site. Absent with `model_score`. |
-| `mit_guide_specificity` | Aggregate 0--100 guide specificity; higher means more specific. |
+---
 
-| `index_id` | The configured label of the index that was searched. |
-| `searched_contigs` | Contigs the index covers, or `null` if undeclared. A guide is only clean where the index looked. |
+## Tests
 
-The response also carries `scoring.models` (which scorers ran),
-`scoring.scoring_version`, `scoring.cfd_table_version` and
-`scoring.model_available`. The third scorer is labelled `(this project)`
-because MIT and CFD are published, independently validated methods and it is
-not.
-
-All three rank off-target risk and none is a clinical safety verdict. On the
-GUIDE-seq test set CFD and the model each beat MIT on AUROC; the two cannot be
-told apart from each other. The intervals are in
-[ML_PIPELINE_REPORT.md](ML_PIPELINE_REPORT.md).
-
-## Design guides for a gene
-
-Searching requires a 20-nt guide, which assumes one has already been chosen.
-`POST /api/v1/grna/design` starts from a gene symbol instead:
-
-```bash
-curl -s -X POST http://localhost:8000/api/v1/grna/design \
-  -H "Content-Type: application/json" \
-  -d '{"gene":"HBB"}'
-```
-
-It resolves the symbol through Ensembl, takes the MANE Select transcript, and
-returns every NGG-PAM 20-mer in its exons with GC content, position along the
-transcript, a rule-based filter score and warnings. HBB returns 121
-candidates.
-
-The rule-based score is a sequence filter, not an efficiency model, and says
-nothing about where else in the genome a guide binds. That is what the scan
-is for.
-
-If Ensembl cannot be reached, the same lookup is done through UCSC and the
-response field `source` says which service answered. To exercise that path
-directly:
-
-```bash
-python3 api/app/guide_design.py HBB --source UCSC --limit 5
-python3 api/app/guide_design.py HBB --source Ensembl --limit 5
-```
-
-Both print the same locus and the same candidates.
-
-## Web interface
-
-With the stack running, open:
-
-```text
-http://localhost:8000
-```
-
-One page, served by the API itself: enter a gene, review the candidates, click
-one to mark its cut site in the genome browser and scan it for off-targets.
-The browser zooms from the whole locus down to single bases, where the query
-is drawn under the reference with the differing nucleotides highlighted.
-`Scan top N` scans the shortlist through the batch endpoint and re-ranks the
-table by measured MIT specificity, adding off-target count, worst CFD and
-worst model score per guide. Every column sorts, the off-target table exports
-as CSV, and three panels show how far the matches sit from the guide, where
-they fall across the chromosomes, and which spacer positions the model
-weighted. Each chart has a table view beside it, and the icon in the header
-switches between the dark and light themes.
-
-A sequence explorer draws the selected guide as a base-paired duplex or as a
-double helix, with the PAM, the PAM-proximal seed and the cut site marked, and
-translates the protospacer in any of its three reading frames. Selecting a
-base, rung, codon or attention bar focuses that position in every panel at
-once and reports what the scan found there. Below it, any off-target site can
-be aligned against the guide column by column, with the substitutions crossed
-and the seed ones counted separately.
-
-The interface is five files in `api/app/static`: `index.html` for the markup,
-`app.css` for the styles and the two themes, `app.js` for the logic and
-charts, `viz.js` for the interactive sequence views, and `browser.js` for the
-genome browser. The directory is mounted into the API container, so editing
-any of them needs only a page refresh. They are also copied into the image, so
-a built image is self-contained.
-
-## Stop or reset services
-
-Stop containers while keeping the Redis and genome-index volumes:
-
-```bash
-docker compose down
-```
-
-Start them again later (the index remains available):
-
-```bash
-CRISPR_ASSEMBLY=toy docker compose up -d redis api worker
-```
-
-To delete **all** local Docker data, including the genome index and cached job
-results, run the following command. You must rebuild the index afterward:
-
-```bash
-docker compose down -v
-```
-
-### Keep the normal genome-index volume safe during acceptance tests
-
-For a repeat toy test when the default project may contain chr22 or another
-reference, use a separate Compose project name. It creates separate containers
-and volumes. On a fresh run:
-
-```bash
-docker compose -p yakup_acceptance build
-FASTA_NAME=toy.fa docker compose -p yakup_acceptance --profile tools run --rm index-builder
-CRISPR_ASSEMBLY=toy CRISPR_INDEX_ID=toy-v1 docker compose -p yakup_acceptance up -d redis api worker
-```
-
-Run the same POST and status GET commands above. The isolated acceptance
-volumes persist when stopped with:
-
-```bash
-docker compose -p yakup_acceptance down
-```
-
-To start the already-built test stack again, run the `up -d` command without
-rebuilding its index.
-
-## Run the tests
-
-51 tests cover scoring, API job lifecycle, cache identity, readiness and SSE
-timeout behavior. They need no Redis and no broker -- `fakeredis` and a
-recording Celery stub stand in -- and finish in about a quarter of a second.
+70 tests cover scoring, the job lifecycle, cache identity, readiness, event-stream
+timeouts and the result contract. They need no Redis, no broker and no Docker.
 
 ```bash
 python3 -m venv .venv-test
@@ -490,52 +360,76 @@ python3 -m venv .venv-test
 .venv-test/bin/pytest tests/ -q
 ```
 
-Install `requirements-dev.txt` **on its own**, not together with
-`requirements.txt`. The test client uses `httpx2`, required by the pinned
-Starlette version. The runtime file pins `onnxruntime` and `numpy` for the
-worker's Python 3.11 image, and those pins have no wheels on some newer host
-interpreters. The tests need neither.
+Install `requirements-dev.txt` on its own, not together with `requirements.txt`.
 
-The optional machine-learning analysis dependencies are listed separately in
-`requirements-ml.txt`; that environment is for rebuilding the training and
-analysis pipeline, not for running the API/worker service.
-
-## Development checklist
-
-Before starting a new feature:
-
-1. Read [CURRENT_PROJECT_REPORT2.md](CURRENT_PROJECT_REPORT2.md) and the
-   handover for the half of the project you are touching.
-2. Run `.venv-test/bin/pytest tests/ -q`; it needs nothing started.
-3. Run the native test suite after changing engine or scoring code.
-4. Rebuild affected Docker images after changing code or dependencies.
-   Editing the page alone needs no rebuild.
-5. Confirm a toy API job reaches `DONE` before moving to chr22. Set
-   `CRISPR_ASSEMBLY` and change `CRISPR_INDEX_ID` whenever reference/index
-   contents change, then recreate both API and worker. These values separate
-   cached jobs but do not build or select the index volume.
-6. After retraining, re-export the model with `ml/export_onnx.py` and rebuild
-   the worker.
-7. Keep large FASTA files, built indexes, local environments, and secrets out
-   of Git; `.gitignore` and `.dockerignore` already enforce this.
-
-## Runtime dependency lock and temporary job history
-
-Docker and the CachyOS setup script install `requirements-runtime.lock` with
-hash verification on Python 3.11. To update it after editing `requirements.txt`:
+To check the native engine against planted ground truth (needs the CachyOS setup
+or the native build; Docker alone does not run it):
 
 ```bash
-python3.11 -m venv .venv-lock
-.venv-lock/bin/python -m pip install pip-tools==7.7.0
-.venv-lock/bin/pip-compile --generate-hashes --output-file=requirements-runtime.lock requirements.txt
+.venv/bin/python scripts/test_engine.py --module-dir build --fasta data/fasta/toy.fa --rebuild
 ```
 
-Review the lockfile diff and rebuild API and worker. The runtime lock does not
-lock the optional test/ML stacks or OS packages/base image tags.
+It should end with `ALL OK`.
 
-The prototype keeps job results temporarily in Redis (24 hours from task
-completion). Status and SSE can recover a retained result after its submission
-claim expires; resubmission then uses the result cache. When both records are
-expired the status endpoint returns 404; submit the guide again to recompute.
-Export results before expiry if a permanent record is needed. Historical exact
-reproduction requires retaining the original reference, model and software too.
+---
+
+## Configuration
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `CRISPR_ASSEMBLY` | `GRCh38` | Label stored with results. Use `toy` for the toy genome. |
+| `CRISPR_INDEX_ID` | `default` | Separates cached results between indexes. Change it when the index changes. |
+| `CRISPR_INDEX_CONTIGS` | empty | Comma-separated contigs the index covers, shown with every result. |
+| `CRISPR_SCORING_VERSION` | `4` | Bump when scoring or the result shape changes. |
+| `WORKER_MEM_LIMIT` | `4g` | Worker memory limit. Raise it for larger genomes. |
+| `SSE_MAX_DURATION_S` | `900` | Longest an event stream stays open. |
+
+The Python dependencies are exact pins: `requirements.txt`, and
+`requirements-runtime.lock` (hash-verified, used by the images). The training and
+analysis pipeline in `ml/` has its own `requirements-ml.txt` on Python 3.11.
+
+---
+
+## Repository layout
+
+```text
+api/            FastAPI service, gene design, and the web interface
+  app/static/     index.html, app.css, app.js, viz.js, browser.js   (working tool)
+                  present.html, present.css, present.js             (presentation)
+worker/         Celery worker, MIT and CFD scoring, ONNX model runtime
+                offtarget.onnx (+ .data, .json): the trained model that is served
+engine/         C++ / SeqAn3 FM-index search and index builder
+ml/             Data preparation, model, training, evaluation, ONNX export,
+                chromatin accessibility analysis, saved models and reports
+scripts/        Genome preparation, native engine test, CachyOS setup
+tests/          Python test suite
+docker-compose.yml
+```
+
+To retrain the model, create a Python 3.11 environment with
+`requirements-ml.txt`, run `ml/prepare_data.py` and `ml/train_model.py`, then
+re-export with `ml/export_onnx.py` and rebuild the worker image. The ONNX graph
+and its `.data` file must both be present, or the worker silently serves only MIT
+and CFD.
+
+---
+
+## Stop and reset
+
+```bash
+docker compose down          # stop; keeps the Redis and genome-index volumes
+docker compose down -v       # DELETES the index and cached results; rebuild afterwards
+```
+
+---
+
+## Credits
+
+Yakup: C++ search engine and index, API and job orchestration, Docker workflow,
+MIT scoring, toy-genome validation.
+Büşra: CFD scoring, the trained model and its evaluation, gene-to-guide design,
+and the original web interface.
+
+Method references: Hsu et al. 2013 (MIT), Doench et al. 2016 (CFD), Yaish and
+Orenstein 2024 (CRISPR-Bulge data), CRISPOR (reference implementations used for
+verification), SeqAn3 (FM-index).
