@@ -33,7 +33,8 @@ are not a clinical safety decision.
 10. [Configuration](#configuration)
 11. [Repository layout](#repository-layout)
 12. [Stop and reset](#stop-and-reset)
-13. [Credits](#credits)
+13. [Datasets](#datasets)
+14. [Credits](#credits)
 
 ---
 
@@ -464,6 +465,50 @@ and CFD.
 docker compose down          # stop; keeps the Redis and genome-index volumes
 docker compose down -v       # DELETES the index and cached results; rebuild afterwards
 ```
+
+---
+
+## Datasets
+
+Training and evaluation data are not committed to this repository; they are
+downloaded from their original sources.
+
+**Off-target measurements — CRISPR-Bulge.** CHANGE-seq (training) and GUIDE-seq
+(independent test), reprocessed by Yaish and Orenstein.
+
+- Data and code: https://github.com/OrensteinLab/CRISPR-Bulge
+- Paper: O. Yaish and Y. Orenstein, "Generating, modeling and evaluating a
+  large-scale set of CRISPR/Cas9 off-target sites with bulges," *Nucleic Acids
+  Research*, 52(12):6777–6790, 2024. https://doi.org/10.1093/nar/gkae428
+- Original experiments: C. R. Lazzarotto et al., "CHANGE-seq reveals genetic and
+  epigenetic effects on CRISPR-Cas9 genome-wide activity," *Nature
+  Biotechnology*, 38(11):1317–1327, 2020.
+  https://doi.org/10.1038/s41587-020-0555-7
+- Files used, relative to the CRISPR-Bulge `files/datasets` folder:
+  - `CHANGEseq/include_on_targets/CHANGEseq_CR_Lazzarotto_2020_dataset.csv`
+  - `GUIDEseq/include_on_targets/GUIDEseq_CR_Lazzarotto_2020_dataset.csv`
+  - Pass the folder to `ml/prepare_data.py --root <path>`.
+
+**Chromatin accessibility — ENCODE.** ATAC-seq tracks in primary T cells, to
+match the cell type of the CHANGE-seq and GUIDE-seq experiments.
+
+- Portal: https://www.encodeproject.org/
+- Accessions used: ENCFF093FUQ and ENCFF978UJN
+- `python3 ml/encode_setup.py --search` lists candidate tracks;
+  `--download ENCFFxxxxxx` fetches one into `ml/encode/`.
+
+**Reference genome.** Human chromosome 22 (GRCh38/hg38), downloaded by
+`scripts/prepare_fasta.py chr22` from
+https://hgdownload.soe.ucsc.edu/goldenPath/hg38/chromosomes/chr22.fa.gz
+The toy genome is generated locally by `scripts/prepare_fasta.py toy` and is
+synthetic.
+
+**Gene annotation at runtime.** Gene symbols are resolved through the Ensembl
+REST API (https://rest.ensembl.org/), with the UCSC Genome Browser API
+(https://api.genome.ucsc.edu/) as a fallback.
+
+**Scoring reference implementations.** MIT and CFD weights were verified against
+the CRISPOR project: http://crispor.org
 
 ---
 
