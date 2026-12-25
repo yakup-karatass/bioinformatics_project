@@ -397,7 +397,10 @@ what was searched. Whole GRCh38 needs more than 100 GB of RAM to index.
 ## Tests
 
 70 tests cover scoring, the job lifecycle, cache identity, readiness, event-stream
-timeouts and the result contract. They need no Redis, no broker and no Docker.
+timeouts and the result contract. They need no Redis, no broker and no Docker,
+but they do need **Python 3.11 or newer**: the pinned test client `httpx2`
+publishes no wheel for 3.10 or older, so `pip install` fails there with
+`No matching distribution found for httpx2==2.16.0`.
 
 ```bash
 python3 -m venv .venv-test
@@ -406,6 +409,13 @@ python3 -m venv .venv-test
 ```
 
 Install `requirements-dev.txt` on its own, not together with `requirements.txt`.
+
+If the host Python is older than 3.11, run the suite in a container instead:
+
+```bash
+docker run --rm -v "$PWD:/w:ro" -w /tmp python:3.11-slim \
+  bash -c "pip install -q -r /w/requirements-dev.txt && cp -r /w/tests /w/api /w/worker . && pytest tests -q"
+```
 
 To check the native engine against planted ground truth (needs the CachyOS setup
 or the native build; Docker alone does not run it):
